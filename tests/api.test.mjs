@@ -117,3 +117,14 @@ test('deleting a folder keeps its courses, and a course goes with its scores and
   assert.equal((await ana('DELETE', `courses/${course.id}`)).status, 200);
   assert.deepEqual((await ana('GET', 'courses')).data, []);
 });
+
+test('a perfect score means ready, a poor one doesn’t', async () => {
+  const c = (await ana('POST', 'courses', { title: 'SQL', audience_level: 'beginner', duration: '1-2 hours' })).data;
+  const { id, quiz } = (await ana('POST', `lessons/${c.modules[0].lessons[0].id}/write`)).data;
+  const after = async (answers) => {
+    const score = (await ana('POST', `lessons/${id}/quiz`, { answers })).data;
+    return (await ana('POST', `scores/${score.id}/feedback`, { confidence: 8 })).data.ready;
+  };
+  assert.equal(await after(quiz.map(() => 'no')), false);
+  assert.equal(await after(quiz.map((q) => q.answer)), true);
+});

@@ -29,9 +29,9 @@ const lessonShape = z.object({
 }).superRefine((l, ctx) => {
   for (const q of l.quiz) if (!q.options.includes(q.answer) || new Set(q.options).size !== 4) ctx.addIssue({ code: 'custom', message: 'the answer must be one of four different options' });
 });
-const feedbackShape = z.object({
-  summary: text(600), focus: z.array(text(200)).max(4), steps: z.array(text(300)).min(1).max(4), ready: z.boolean(),
-});
+const feedbackShape = z.object({ summary: text(600), focus: z.array(text(200)).max(4), steps: z.array(text(300)).min(1).max(4) });
+
+const LANGUAGE = 'Write in the language the learner used for the course title and request, which is usually English. This also holds for a course that teaches another language: explain in the learner\'s language, and use the other one only for its words and example sentences, each with a translation and a simple respelling instead of phonetic symbols.';
 const nextShape = z.object({ lessons: z.array(z.object({ title: text(150), description: text(400), difficulty: level, category: text(60) })).min(3).max(6) });
 const roadmapShape = z.object({
   projects: z.array(z.object({ title: text(150), difficulty: level, duration: text(40), description: text(500), tasks: z.array(text(250)).min(3).max(7) })).min(2).max(4),
@@ -73,15 +73,15 @@ const myFolder = async (user: Row, id: string | null | undefined) => {
   if (id && !(await one('SELECT 1 FROM folders WHERE id = $1 AND user_id = $2', [id, user.id]))) throw missing();
 };
 /** How the learner has done so far, in words the AI can use. */
-const history = async (courseId: string) => {
+const history = async (courseId: string, first?: string) => {
   const scores = await rows(`SELECT q.score, q.total_questions, q.wrong_questions, q.confidence_level, q.struggle_topics, q.understood_topics, q.notes, l.lesson_title
-    FROM quiz_scores q JOIN lessons l ON l.id = q.lesson_id WHERE q.course_id = $1 ORDER BY q.completed_at DESC LIMIT 4`, [courseId]);
+    FROM quiz_scores q JOIN lessons l ON l.id = q.lesson_id WHERE q.course_id = $1 ORDER BY q.id = $2 DESC, q.completed_at DESC LIMIT 4`, [courseId, first ?? null]);
   return scores.map((s) => [`"${s.lesson_title}": ${s.score} of ${s.total_questions} right`,
     s.confidence_level && `felt ${s.confidence_level}/10 sure`,
     s.wrong_questions.length && `got wrong: ${s.wrong_questions.join(' | ')}`,
     s.struggle_topics.length && `finds hard: ${s.struggle_topics.join(', ')}`,
     s.understood_topics.length && `already knows: ${s.understood_topics.join(', ')}`,
-    s.notes && `wrote: ${s.notes}`].filter(Boolean).join('; ')).join('\n').slice(0, 3000);
+    s.notes && `wrote: ${s.notes.replace(/\s+/g, ' ')}`].filter(Boolean).join('; ')).join('\n').slice(0, 3000);
 };
 const outlineOf = async (courseId: string) => (await rows(`SELECT m.module_title || ': ' || string_agg(l.lesson_title, ', ' ORDER BY l.lesson_order) AS line
   FROM modules m JOIN lessons l ON l.module_id = m.id WHERE m.course_id = $1 GROUP BY m.id ORDER BY m.module_order`, [courseId])).map((r) => r.line).join('\n');
@@ -103,7 +103,7 @@ const routes: Record<string, (ctx: Ctx) => Promise<unknown>> = {
     await myFolder(user, c.folder_id);
     const [modules, lessons] = sizes[c.duration];
     const plan = await askJson(user.id, outlineShape,
-      `You plan short online courses. Start from what the learner knows and build up, one idea at a time. Lesson titles are specific, never "Introduction" alone. Write titles and objectives in the language the learner used, except that the parts of a language course are explained in the learner's own language.
+      `You plan short online courses. Start from what the learner knows and build up, one idea at a time. Lesson titles are specific, never "Introduction" alone. ${LANGUAGE}
 Shape: {"modules":[{"module_title":"","lessons":[{"lesson_title":"","objectives":["","",""]}]}]}`,
       `Course: ${c.title}\nLevel: ${c.audience_level}\nTime: ${c.duration}\nMake exactly ${modules} modules with ${lessons} lessons each, and 3 short objectives per lesson.${c.instructions ? `\nThe learner asked: ${c.instructions}` : ''}`, 4000);
     const id = await transaction(async (q) => {
@@ -134,7 +134,7 @@ Shape: {"modules":[{"module_title":"","lessons":[{"lesson_title":"","objectives"
     if (!l.content) {
       const past = await history(l.course_id);
       const made = await askJson(user.id, lessonShape,
-        `You write one lesson of an online course. Be correct, clear and concrete. Use short sentences, everyday words and a worked example.
+        `You write one lesson of an online course. Be correct, clear and concrete. Use short sentences, everyday words and a worked example. ${LANGUAGE}
 "content" is Markdown, 450 to 650 words, with ## headings, and code blocks if the subject is code. Don't repeat the lesson title. End with a small exercise.
 "quiz" has exactly 4 questions that can be answered from the lesson. Each has 4 different options, one of them right, and "answer" repeats that option word for word. Put the right one in a different place each time.
 "resources" has 3 things worth searching for: exact names of well-known videos, documents or books.
@@ -165,13 +165,17 @@ Shape: {"content":"","quiz":[{"question":"","options":["","","",""],"answer":""}
   'POST scores/:id/feedback': async ({ user, id, body }) => {
     const d = z.object({ confidence: z.number().int().min(1).max(10), struggled: topics, understood: topics, notes: z.string().trim().max(1000).default('') }).parse(body);
     const s = await one(`UPDATE quiz_scores q SET confidence_level = $3, struggle_topics = $4, understood_topics = $5, notes = $6 FROM courses c, lessons l
-      WHERE q.id = $1 AND c.id = q.course_id AND l.id = q.lesson_id AND c.user_id = $2 RETURNING q.course_id, c.title, l.lesson_title, l.objectives`, [id, user.id, d.confidence, d.struggled, d.understood, d.notes || null]);
+      WHERE q.id = $1 AND c.id = q.course_id AND l.id = q.lesson_id AND c.user_id = $2 RETURNING q.course_id, q.score, q.total_questions, c.title, l.lesson_title, l.objectives`, [id, user.id, d.confidence, d.struggled, d.understood, d.notes || null]);
     if (!s) throw missing();
-    const feedback = await askJson(user.id, feedbackShape,
+    const [now, ...before] = (await history(s.course_id, id)).split('\n');
+    const said = await askJson(user.id, feedbackShape,
       `You are a kind, honest tutor. Speak to the learner as "you", in short, plain sentences. Talk about their actual answers, not learning in general.
-"summary" is 2 or 3 sentences. "focus" lists up to 3 exact ideas to look at again, or nothing if all is well. "steps" lists 2 or 3 small things to do now. "ready" says whether they can go on to the next lesson.
-Shape: {"summary":"","focus":[""],"steps":[""],"ready":true}`,
-      `Course: ${s.title}\nLesson just finished: ${s.lesson_title}\nIt taught: ${s.objectives.join('; ')}\nNewest first:\n${await history(s.course_id)}`, 1500);
+Talk only about the lesson just finished. Mention an earlier lesson only if it explains a mistake in this one. If every answer was right, say so and don't invent a problem.
+"summary" is 2 or 3 sentences. "focus" names up to 3 ideas to look at again as short topics, like "Why main has to wait", never as instructions. It is an empty list if every answer was right and nothing felt hard. "steps" lists 2 or 3 small things to do now, in this course or on their own computer or paper.
+Shape: {"summary":"","focus":[""],"steps":[""]}`,
+      `Course: ${s.title}\nLesson just finished: ${s.lesson_title}\nIt taught: ${s.objectives.join('; ')}\nIt went like this: ${now}${before.length ? `\n\nEarlier lessons, newest first:\n${before.join('\n')}` : ''}`, 1500);
+    // A rule decides this, not the AI, so the same score always gets the same answer.
+    const feedback = { ...said, ready: s.score / s.total_questions >= 0.75 && d.confidence >= 4 };
     await rows('UPDATE quiz_scores SET feedback = $2 WHERE id = $1', [id, JSON.stringify(feedback)]);
     return feedback;
   },
@@ -204,9 +208,9 @@ Shape: {"summary":"","focus":[""],"steps":[""],"ready":true}`,
     const c = await myCourse(user, id);
     const past = await history(id);
     const { lessons } = await askJson(user.id, nextShape,
-      `You suggest what to learn after a course. Each idea could be a short course of its own. If quizzes went badly, include some that strengthen the basics.
+      `You suggest what to learn after a course. They know the course below, so never suggest its topics again. Go further, go deeper into one part, or go sideways into something that uses it. Each idea could be a short course of its own, with a specific title. If quizzes went badly, one or two may practise the weak spot in a new way. ${LANGUAGE}
 Shape: {"lessons":[{"title":"","description":"why it fits this learner, one or two sentences","difficulty":"beginner, intermediate or advanced","category":""}]}`,
-      `Course: ${c.title} (${c.audience_level})\n${await outlineOf(id)}\n${past ? `Quizzes:\n${past}` : 'No quizzes taken yet.'}\nSuggest exactly 6.`, 2000);
+      `They just took: ${c.title} (${c.audience_level})\n${await outlineOf(id)}\n${past ? `Quizzes:\n${past}` : 'No quizzes taken yet.'}\nSuggest exactly 6.`, 2000);
     await rows('UPDATE courses SET next_lessons = $2 WHERE id = $1', [id, JSON.stringify(lessons)]);
     return lessons;
   },
@@ -215,7 +219,7 @@ Shape: {"lessons":[{"title":"","description":"why it fits this learner, one or t
   'POST courses/:id/roadmap': async ({ user, id }) => {
     const c = await myCourse(user, id);
     const made = await askJson(user.id, roadmapShape,
-      `You suggest practice projects and kinds of work for someone who finishes a course. Projects are things one person can really finish alone. Tasks are small and clear, in order. For work, name kinds of roles people search for. Never invent companies, pay or openings.
+      `You suggest practice projects and kinds of work for someone who finishes a course. Projects are things one person can really finish alone. Tasks are small and clear, in order. For work, name kinds of roles people search for. Never invent companies, pay or openings. If the course is a hobby or a trip, suggest projects that fit that. ${LANGUAGE}
 Shape: {"projects":[{"title":"","difficulty":"beginner, intermediate or advanced","duration":"1-2 weeks","description":"","tasks":["","","","",""]}],"careers":[{"title":"","kind":"Job, Internship or Freelance","description":"what the work is like","needs":["","",""]}]}`,
       `Course: ${c.title} (${c.audience_level})\n${await outlineOf(id)}\nSuggest exactly 3 projects, one of each difficulty with 5 tasks each, and exactly 3 kinds of work.`, 3000);
     const roadmap = {

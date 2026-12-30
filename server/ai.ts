@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { limit, Oops } from './db.js';
 
 // If the first model is busy or has been retired, the next one answers. Change the list with GROQ_MODELS.
-const models = (process.env.GROQ_MODELS ?? 'openai/gpt-oss-20b,openai/gpt-oss-120b,qwen/qwen3.8-27b').split(',').map((m) => m.trim());
+const models = (process.env.GROQ_MODELS ?? 'openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b').split(',').map((m) => m.trim());
 const url = `${process.env.GROQ_URL ?? 'https://api.groq.com/openai/v1'}/chat/completions`;
 
 type Message = { role: 'system' | 'user' | 'assistant'; content: string };
