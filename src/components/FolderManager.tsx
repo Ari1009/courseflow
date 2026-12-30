@@ -12,31 +12,13 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { FolderPlus, Folder, Edit2, Trash2, Move, Plus, Brain, ChevronDown, ChevronRight, Play, Clock, Target, X } from "lucide-react";
 import { useFolders } from "@/hooks/useFolders";
-
-interface Course {
-  id: string;
-  title: string;
-  folder_id?: string;
-  audience_level: string;
-  duration: string;
-  progress: number;
-  modules: any[];
-  created_at: string;
-}
+import { lessonsOf, progressOf, statusOf, type Course, type NewCourse } from "@/lib/types";
 
 interface FolderManagerProps {
   courses: Course[];
   onMoveCourse: (courseId: string, folderId: string | null) => void;
-  onCreateCourse?: (courseData: {
-    title: string;
-    audience_level: string;
-    duration: string;
-    instructions?: string;
-    folder_id?: string;
-  }) => Promise<any>;
-  draggedCourse?: string | null;
-  onDragEnd?: () => void;
-  onSelectCourse?: (course: Course) => void;
+  onCreateCourse: (data: NewCourse) => Promise<Course | undefined>;
+  onSelectCourse: (id: string) => void;
 }
 
 const FOLDER_COLORS = [
@@ -54,8 +36,6 @@ const FolderManager: React.FC<FolderManagerProps> = ({
   courses, 
   onMoveCourse, 
   onCreateCourse,
-  draggedCourse,
-  onDragEnd,
   onSelectCourse
 }) => {
   const { folders, createFolder, deleteFolder } = useFolders();
@@ -64,7 +44,8 @@ const FolderManager: React.FC<FolderManagerProps> = ({
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
   const [isMoveDialogOpen, setIsMoveDialogOpen] = useState(false);
-  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  const [draggedCourse, setDraggedCourse] = useState('');
+  const [dragOverFolder, setDragOverFolder] = useState<string | null | undefined>();
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   
   // Course creation states
@@ -101,30 +82,12 @@ const FolderManager: React.FC<FolderManagerProps> = ({
   };
 
   const handleGenerateCourse = async () => {
-    if (!courseTitle || !audienceLevel || !duration || !onCreateCourse) return;
+    if (!courseTitle || !audienceLevel || !duration) return;
 
     setIsGenerating(true);
-    try {
-      await onCreateCourse({
-        title: courseTitle,
-        audience_level: audienceLevel,
-        duration: duration,
-        instructions: instructions,
-        folder_id: selectedFolderId,
-      });
-
-      // Reset form
-      setCourseTitle('');
-      setAudienceLevel('');
-      setDuration('');
-      setInstructions('');
-      setIsCourseDialogOpen(false);
-      setSelectedFolderId('');
-    } catch (error) {
-      console.error('Error creating course:', error);
-    } finally {
-      setIsGenerating(false);
-    }
+    const course = await onCreateCourse({ title: courseTitle, audience_level: audienceLevel, duration, instructions, folder_id: selectedFolderId });
+    setIsGenerating(false);
+    if (course) setIsCourseDialogOpen(false);
   };
 
   const handleDragOver = (e: React.DragEvent, folderId: string | null) => {
@@ -134,16 +97,17 @@ const FolderManager: React.FC<FolderManagerProps> = ({
   };
 
   const handleDragLeave = () => {
-    setDragOverFolder(null);
+    setDragOverFolder(undefined);
   };
 
   const handleDrop = (e: React.DragEvent, folderId: string | null) => {
     e.preventDefault();
     if (draggedCourse) {
       onMoveCourse(draggedCourse, folderId);
-      setDragOverFolder(null);
-      onDragEnd?.();
+      setDraggedCourse('');
+      if (folderId) setExpandedFolders(new Set(expandedFolders).add(folderId));
     }
+    setDragOverFolder(undefined);
   };
 
   const toggleFolderExpansion = (folderId: string) => {
@@ -156,17 +120,18 @@ const FolderManager: React.FC<FolderManagerProps> = ({
     setExpandedFolders(newExpanded);
   };
 
-  const getCoursesInFolder = (folderId: string | null) => {
+  const getCoursesInFolder = (folderId: string) => {
     return courses.filter(course => course.folder_id === folderId);
   };
 
-  const getProgressStatus = (progress: number) => {
-    if (progress === 0) return { status: 'Not Started', color: 'bg-gray-500' };
-    if (progress < 100) return { status: 'In Progress', color: 'bg-blue-500' };
-    return { status: 'Completed', color: 'bg-green-500' };
-  };
+  const drag = (id: string) => ({
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => { setDraggedCourse(id); e.dataTransfer.effectAllowed = 'move' as const; e.dataTransfer.setData('text/plain', id); },
+    onDragEnd: () => { setDraggedCourse(''); setDragOverFolder(undefined); },
+  });
 
-  const unorganizedCourses = getCoursesInFolder(null);
+  // Also catches courses whose folder was just deleted.
+  const unorganizedCourses = courses.filter((c) => !folders.some((f) => f.id === c.folder_id));
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -178,7 +143,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
             Create New Folder
           </Button>
         </DialogTrigger>
-        <DialogContent className="animate-scale-in">
+        <DialogContent aria-describedby={undefined} className="animate-scale-in">
           <DialogHeader>
             <DialogTitle>Create New Folder</DialogTitle>
           </DialogHeader>
@@ -187,6 +152,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
               <Label htmlFor="folder-name">Folder Name</Label>
               <Input
                 id="folder-name"
+                maxLength={80}
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
                 placeholder="Enter folder name..."
@@ -235,7 +201,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
           return (
             <Card 
               key={folder.id} 
-              className={`bg-white shadow-lg border-0 transition-all hover:shadow-xl animate-scale-in ${
+              className={`bg-white dark:bg-gray-800 shadow-lg border-0 transition-all hover:shadow-xl animate-scale-in ${
                 isDragOver ? 'ring-2 ring-blue-500 shadow-xl scale-105' : ''
               }`}
               onDragOver={(e) => handleDragOver(e, folder.id)}
@@ -257,14 +223,15 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                     <Folder className="h-5 w-5" />
                     <span>{folder.name}</span>
                     <span className="text-sm font-normal opacity-80">
-                      ({folderCourses.length} courses)
+                      ({folderCourses.length} {folderCourses.length === 1 ? 'course' : 'courses'})
                     </span>
                   </CardTitle>
                   <div className="flex items-center space-x-2" onClick={(e) => e.stopPropagation()}>
-                    {onCreateCourse && (
+                    {(
                       <Button
                         variant="ghost"
                         size="sm"
+                        aria-label={`New course in ${folder.name}`}
                         onClick={() => handleCreateCourseInFolder(folder.id)}
                         className="text-white hover:bg-white/20 transition-all hover:scale-110"
                       >
@@ -276,6 +243,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-label={`Delete folder ${folder.name}`}
                           className="text-white hover:bg-white/20 transition-all hover:scale-110"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -308,15 +276,15 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                   {folderCourses.length > 0 ? (
                     <div className="space-y-4">
                       {folderCourses.map((course) => {
-                        const progressInfo = getProgressStatus(course.progress);
-                        const totalLessons = course.modules.reduce((total, module) => total + module.lessons?.length || 0, 0);
+                        const progressInfo = statusOf(progressOf(course));
+                        const totalLessons = lessonsOf(course).length;
                         
                         return (
-                          <Card key={course.id} className="bg-gradient-to-r from-gray-50 to-gray-100 hover:from-blue-50 hover:to-green-50 transition-all cursor-pointer hover:scale-105 animate-fade-in">
-                            <CardContent className="p-4" onClick={() => onSelectCourse?.(course)}>
+                          <Card key={course.id} {...drag(course.id)} className="bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-700 dark:to-gray-700 hover:from-blue-50 hover:to-green-50 dark:hover:from-gray-600 dark:hover:to-gray-600 transition-all cursor-pointer hover:scale-105 animate-fade-in">
+                            <CardContent className="p-4" onClick={() => onSelectCourse(course.id)}>
                               <div className="space-y-3">
                                 <div className="flex items-center justify-between">
-                                  <h4 className="font-medium text-gray-800">{course.title}</h4>
+                                  <h4 className="font-medium text-gray-800 dark:text-gray-100">{course.title}</h4>
                                   <div className="flex items-center space-x-2">
                                     <Badge variant="outline" className="text-xs transition-all hover:scale-105">
                                       {course.audience_level}
@@ -324,6 +292,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                                     <Button
                                       variant="ghost"
                                       size="sm"
+                                      aria-label={`Move ${course.title}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setSelectedCourseId(course.id);
@@ -339,12 +308,13 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                                           variant="ghost"
                                           size="sm"
                                           onClick={(e) => e.stopPropagation()}
+                                          aria-label={`Take ${course.title} out of the folder`}
                                           className="h-6 w-6 p-0 text-gray-400 hover:text-red-500 transition-all hover:scale-110"
                                         >
                                           <X className="h-3 w-3" />
                                         </Button>
                                       </AlertDialogTrigger>
-                                      <AlertDialogContent>
+                                      <AlertDialogContent onClick={(e) => e.stopPropagation()}>
                                         <AlertDialogHeader>
                                           <AlertDialogTitle>Remove Course from Folder</AlertDialogTitle>
                                           <AlertDialogDescription>
@@ -365,7 +335,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                                   </div>
                                 </div>
                                 
-                                <div className="flex items-center space-x-4 text-sm text-gray-600">
+                                <div className="flex items-center space-x-4 text-sm text-gray-600 dark:text-gray-300">
                                   <div className="flex items-center space-x-1">
                                     <Clock className="h-3 w-3" />
                                     <span>{course.duration}</span>
@@ -378,7 +348,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
 
                                 <div className="space-y-2">
                                   <div className="flex items-center justify-between">
-                                    <span className="text-sm font-medium text-gray-700">Progress</span>
+                                    <span className="text-sm font-medium text-gray-700 dark:text-gray-200">Progress</span>
                                     <Badge 
                                       variant="secondary" 
                                       className={`${progressInfo.color} text-white text-xs transition-all hover:scale-105`}
@@ -386,16 +356,16 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                                       {progressInfo.status}
                                     </Badge>
                                   </div>
-                                  <Progress value={course.progress} className="h-1" />
-                                  <div className="flex items-center justify-between text-xs text-gray-500">
-                                    <span>{course.progress}% Complete</span>
+                                  <Progress value={progressOf(course)} className="h-1" />
+                                  <div className="flex items-center justify-between text-xs text-gray-600 dark:text-gray-300">
+                                    <span>{progressOf(course)}% Complete</span>
                                     <Button
                                       size="sm"
                                       variant="outline"
                                       className="h-6 text-xs px-2 transition-all hover:scale-105"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        onSelectCourse?.(course);
+                                        onSelectCourse(course.id);
                                       }}
                                     >
                                       <Play className="h-3 w-3 mr-1" />
@@ -413,7 +383,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                     <div className={`border-2 border-dashed rounded-lg p-6 text-center transition-all ${
                       isDragOver ? 'border-blue-400 bg-blue-50' : 'border-gray-300'
                     }`}>
-                      <p className="text-gray-500 text-sm">
+                      <p className="text-gray-600 dark:text-gray-300 text-sm">
                         {isDragOver ? 'Drop course here' : 'No courses in this folder yet. Drag courses here or use the + button to create a new course.'}
                       </p>
                     </div>
@@ -425,9 +395,9 @@ const FolderManager: React.FC<FolderManagerProps> = ({
         })}
 
         {/* Unorganized Courses */}
-        {unorganizedCourses.length > 0 && (
+        {(unorganizedCourses.length > 0 || draggedCourse) && (
           <Card 
-            className={`bg-white shadow-lg border-0 transition-all hover:shadow-xl animate-scale-in ${
+            className={`bg-white dark:bg-gray-800 shadow-lg border-0 transition-all hover:shadow-xl animate-scale-in ${
               dragOverFolder === null ? 'ring-2 ring-gray-400 shadow-xl scale-105' : ''
             }`}
             onDragOver={(e) => handleDragOver(e, null)}
@@ -439,23 +409,24 @@ const FolderManager: React.FC<FolderManagerProps> = ({
                 <Folder className="h-5 w-5" />
                 <span>Unorganized Courses</span>
                 <span className="text-sm font-normal opacity-80">
-                  ({unorganizedCourses.length} courses)
+                  ({unorganizedCourses.length} {unorganizedCourses.length === 1 ? 'course' : 'courses'})
                 </span>
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4">
               <div className="space-y-2">
                 {unorganizedCourses.map((course) => (
-                  <div key={course.id} className="flex items-center justify-between p-2 bg-gradient-to-r from-gray-50 to-gray-100 rounded hover:from-blue-50 hover:to-green-50 cursor-pointer transition-all hover:scale-105 animate-fade-in">
+                  <div key={course.id} {...drag(course.id)} className="flex items-center justify-between p-2 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-700 dark:to-gray-700 rounded hover:from-blue-50 hover:to-green-50 dark:hover:from-gray-600 dark:hover:to-gray-600 cursor-pointer transition-all hover:scale-105 animate-fade-in">
                     <span 
                       className="text-sm font-medium flex-1"
-                      onClick={() => onSelectCourse?.(course)}
+                      onClick={() => onSelectCourse(course.id)}
                     >
                       {course.title}
                     </span>
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-label={`Move ${course.title}`}
                       onClick={() => {
                         setSelectedCourseId(course.id);
                         setIsMoveDialogOpen(true);
@@ -474,12 +445,12 @@ const FolderManager: React.FC<FolderManagerProps> = ({
 
       {/* Move Course Dialog */}
       <Dialog open={isMoveDialogOpen} onOpenChange={setIsMoveDialogOpen}>
-        <DialogContent className="animate-scale-in">
+        <DialogContent aria-describedby={undefined} className="animate-scale-in">
           <DialogHeader>
             <DialogTitle>Move Course to Folder</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 pt-4">
-            <p className="text-sm text-gray-600">
+            <p className="text-sm text-gray-600 dark:text-gray-300">
               Select a folder to move the course to:
             </p>
             <div className="space-y-2">
@@ -512,7 +483,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
 
       {/* Create Course in Folder Dialog */}
       <Dialog open={isCourseDialogOpen} onOpenChange={setIsCourseDialogOpen}>
-        <DialogContent className="max-w-md animate-scale-in">
+        <DialogContent aria-describedby={undefined} className="max-w-md animate-scale-in">
           <DialogHeader>
             <DialogTitle>Create Course in Folder</DialogTitle>
           </DialogHeader>
@@ -521,6 +492,7 @@ const FolderManager: React.FC<FolderManagerProps> = ({
               <Label htmlFor="course-title">Course Title *</Label>
               <Input
                 id="course-title"
+                maxLength={150}
                 placeholder="e.g., Introduction to Web Development"
                 value={courseTitle}
                 onChange={(e) => setCourseTitle(e.target.value)}

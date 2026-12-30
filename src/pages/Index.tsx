@@ -13,14 +13,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BookOpen, Brain, Target, Users, Clock, Award, LogOut } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { messageOf } from "@/lib/api";
+import type { NewCourse } from "@/lib/types";
 import CourseViewer from "@/components/CourseViewer";
 import Dashboard from "@/components/Dashboard";
 
 const Index = () => {
   const { user, signOut, loading: authLoading } = useAuth();
-  const { courses, isLoading, createCourse, deleteCourse, updateLessonCompletion, moveCourseToFolder } = useCourses();
+  const { courses, isLoading, failed, refetch, createCourse, deleteCourse, moveCourseToFolder, setLessonDone, change, changeLesson } = useCourses();
   const [activeTab, setActiveTab] = useState('create');
-  const [selectedCourse, setSelectedCourse] = useState(null);
+  const [selectedId, setSelectedId] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const { toast } = useToast();
 
@@ -42,84 +44,54 @@ const Index = () => {
     return <AuthPage />;
   }
 
-  const generateCourse = async (courseData?: {
-    title: string;
-    audience_level: string;
-    duration: string;
-    instructions?: string;
-  }) => {
-    const data = courseData || {
-      title: courseTitle,
-      audience_level: audienceLevel,
-      duration: duration,
-      instructions: instructions,
-    };
+  const createAndOpen = async (data: NewCourse) => {
+    const course = await createCourse(data);
+    if (course) {
+      setActiveTab('dashboard');
+      setSelectedId(course.id);
+    }
+    return course;
+  };
 
-    if (!data.title || !data.audience_level || !data.duration) {
-      toast({
-        title: "Missing Information",
-        description: "Please fill in all required fields",
-        variant: "destructive",
-      });
+  const generateCourse = async () => {
+    if (!courseTitle.trim() || !audienceLevel || !duration) {
+      toast({ title: 'Something is missing', description: 'Please give your course a title, a difficulty and a duration.', variant: 'destructive' });
       return;
     }
-
     setIsGenerating(true);
-
-    try {
-      await createCourse(data);
-
-      toast({
-        title: "Course Generated Successfully!",
-        description: `Your course "${data.title}" has been created with AI-generated content.`,
-      });
-
-      // Reset form only if called from the form
-      if (!courseData) {
-        setCourseTitle('');
-        setAudienceLevel('');
-        setDuration('');
-        setInstructions('');
-        
-        // Switch to dashboard
-        setActiveTab('dashboard');
-      }
-    } catch (error) {
-      toast({
-        title: "Generation Failed",
-        description: "There was an error generating your course. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsGenerating(false);
+    const course = await createAndOpen({ title: courseTitle, audience_level: audienceLevel, duration, instructions });
+    if (course) {
+      setCourseTitle('');
+      setAudienceLevel('');
+      setDuration('');
+      setInstructions('');
     }
+    setIsGenerating(false);
   };
 
   const handleSignOut = async () => {
-    await signOut();
-    toast({
-      title: "Signed Out",
-      description: "You have been successfully signed out.",
-    });
-  };
-
-  const markLessonComplete = async (courseId: string, moduleIndex: number, lessonIndex: number) => {
-    const course = courses.find(c => c.id === courseId);
-    if (course) {
-      const lessonId = course.modules[moduleIndex].lessons[lessonIndex].id;
-      await updateLessonCompletion(lessonId, true);
+    try {
+      await signOut();
+      setSelectedId('');
+      setActiveTab('create');
+    } catch (e) {
+      toast({ title: 'You are still signed in', description: messageOf(e), variant: 'destructive' });
     }
   };
 
-  if (selectedCourse) {
+  const selected = courses.find((c) => c.id === selectedId);
+  if (selected) {
     return (
-      <CourseViewer 
-        course={selectedCourse} 
+      <CourseViewer
+        key={selected.id}
+        course={selected}
         allCourses={courses}
-        onBack={() => setSelectedCourse(null)}
-        onLessonComplete={markLessonComplete}
-        onCourseSelect={setSelectedCourse}
-        onCreateCourse={generateCourse}
+        onBack={() => { setSelectedId(''); setActiveTab('dashboard'); }}
+        onLessonDone={setLessonDone}
+        onLessonChange={changeLesson}
+        onCourseChange={change}
+        onCourseSelect={setSelectedId}
+        onCreateCourse={createAndOpen}
       />
     );
   }
@@ -140,14 +112,14 @@ const Index = () => {
             </div>
             <div className="flex items-center space-x-4">
               <ThemeToggle />
-              <span className="text-sm text-gray-600 dark:text-gray-300">Welcome, {user.email}</span>
+              <span className="max-sm:hidden text-sm text-gray-600 dark:text-gray-300">Hi, {user.full_name}</span>
               <Button
                 variant="ghost"
                 onClick={handleSignOut}
                 className="text-gray-600 hover:text-gray-800 dark:text-gray-300 dark:hover:text-gray-100"
               >
-                <LogOut className="h-4 w-4 mr-2" />
-                Sign Out
+                <LogOut className="h-4 w-4 sm:mr-2" />
+                <span className="max-sm:sr-only">Sign Out</span>
               </Button>
             </div>
           </div>
@@ -185,6 +157,7 @@ const Index = () => {
                     <Label htmlFor="title" className="text-sm font-medium dark:text-gray-200">Course Title *</Label>
                     <Input
                       id="title"
+                      maxLength={150}
                       placeholder="e.g., Introduction to Web Development"
                       value={courseTitle}
                       onChange={(e) => setCourseTitle(e.target.value)}
@@ -225,6 +198,7 @@ const Index = () => {
                     <Label htmlFor="instructions" className="text-sm font-medium dark:text-gray-200">Additional Instructions</Label>
                     <Textarea
                       id="instructions"
+                      maxLength={1000}
                       placeholder="Any specific requirements or focus areas..."
                       value={instructions}
                       onChange={(e) => setInstructions(e.target.value)}
@@ -234,14 +208,14 @@ const Index = () => {
                   </div>
 
                   <Button 
-                    onClick={() => generateCourse()}
+                    onClick={generateCourse}
                     disabled={isGenerating}
                     className="w-full bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700 text-white font-medium py-3 hover:scale-105 transition-all duration-300"
                   >
                     {isGenerating ? (
                       <div className="flex items-center space-x-2">
                         <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                        <span>Generating Course...</span>
+                        <span>Planning your course…</span>
                       </div>
                     ) : (
                       <div className="flex items-center space-x-2">
@@ -266,7 +240,7 @@ const Index = () => {
                       </div>
                       <div>
                         <h3 className="font-medium text-gray-800 dark:text-gray-200">Structured Content</h3>
-                        <p className="text-sm text-gray-600 dark:text-gray-400">Complete lessons with learning objectives and detailed explanations</p>
+                        <p className="text-sm text-gray-600 dark:text-gray-400">Lessons written for you when you open them, using how your quizzes went</p>
                       </div>
                     </div>
                     
@@ -285,8 +259,8 @@ const Index = () => {
                         <Award className="h-5 w-5 text-purple-600 dark:text-purple-400" />
                       </div>
                       <div>
-                        <h3 className="font-medium text-gray-800 dark:text-gray-200">Curated Resources</h3>
-                        <p className="text-sm text-gray-600 dark:text-gray-400">Free learning materials from YouTube, blogs, and documentation</p>
+                        <h3 className="font-medium text-gray-800 dark:text-gray-200">Things to look up</h3>
+                        <p className="text-sm text-gray-600 dark:text-gray-400">Videos, articles and books worth searching for</p>
                       </div>
                     </div>
                     
@@ -306,13 +280,9 @@ const Index = () => {
           </TabsContent>
 
           <TabsContent value="dashboard">
-            <Dashboard 
-              courses={courses} 
-              onSelectCourse={setSelectedCourse}
-              onDeleteCourse={deleteCourse}
-              onMoveCourse={moveCourseToFolder}
-              onCreateCourse={generateCourse}
-            />
+            {failed ? <div role="alert" className="text-center py-12 space-y-4 dark:text-gray-200"><p>Your courses didn’t load.</p><Button onClick={refetch}>Try again</Button></div>
+              : isLoading ? <p role="status" className="text-center py-12 dark:text-gray-200">Loading your courses…</p>
+                : <Dashboard courses={courses} onSelectCourse={setSelectedId} onDeleteCourse={deleteCourse} onMoveCourse={moveCourseToFolder} onCreateCourse={createAndOpen} onCreateClick={() => setActiveTab('create')} />}
           </TabsContent>
         </Tabs>
       </div>

@@ -1,537 +1,131 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useToast } from "@/hooks/use-toast";
-import { supabase } from '@/integrations/supabase/client';
-import { useAuth } from '@/contexts/AuthContext';
-import { 
-  Brain, 
-  MessageCircle, 
-  Send, 
-  TrendingUp, 
-  Target, 
-  Award, 
-  BookOpen,
-  AlertCircle,
-  CheckCircle,
-  Clock,
-  BarChart3,
-  Lightbulb,
-  RefreshCw
-} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { Progress } from '@/components/ui/progress';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useToast } from '@/hooks/use-toast';
+import { api, messageOf } from '@/lib/api';
+import type { Chat, Course, Lesson, Score } from '@/lib/types';
+import { BarChart3, Brain, Lightbulb, MessageCircle, RefreshCw, Send, Target } from 'lucide-react';
+import FeedbackCard from './FeedbackCard';
+import Markdown from './Markdown';
 
-interface Course {
-  id: string;
-  title: string;
-  modules: any[];
-}
+const card = 'bg-white dark:bg-gray-800 shadow-lg border-0';
+const day = (d: string) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+const percent = (s: Score) => Math.round((s.score / s.total_questions) * 100);
+const average = (n: number[]) => Math.round(n.reduce((a, b) => a + b, 0) / n.length);
 
-interface QuizScore {
-  id: string;
-  score: number;
-  total_questions: number;
-  completed_at: string;
-  struggle_topics: string[];
-  confidence_level: number;
-  lesson_id: string;
-}
-
-interface ChatMessage {
-  id: string;
-  message: string;
-  response: string;
-  created_at: string;
-}
-
-interface AITutorProps {
-  courseId: string;
-  courseTitle: string;
-  currentCourse: Course;
-}
-
-const AITutor: React.FC<AITutorProps> = ({ courseId, courseTitle, currentCourse }) => {
-  const [quizScores, setQuizScores] = useState<QuizScore[]>([]);
-  const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
-  const [currentMessage, setCurrentMessage] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [isChatLoading, setIsChatLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState('analytics');
-  const chatEndRef = useRef<HTMLDivElement>(null);
+const AITutor = ({ course, lesson }: { course: Course; lesson: Lesson }) => {
+  const [data, setData] = useState<{ scores: Score[]; chats: Chat[] }>();
+  const [failure, setFailure] = useState('');
+  const [message, setMessage] = useState('');
+  const [asked, setAsked] = useState('');
+  const end = useRef<HTMLDivElement>(null);
   const { toast } = useToast();
-  const { user } = useAuth();
 
-  useEffect(() => {
-    if (user && courseId) {
-      fetchQuizScores();
-      fetchChatHistory();
-    }
-  }, [user, courseId]);
+  const load = useCallback(() => {
+    setFailure('');
+    return api<{ scores: Score[]; chats: Chat[] }>(`courses/${course.id}/tutor`).then(setData).catch((e) => setFailure(messageOf(e)));
+  }, [course.id]);
+  useEffect(() => { load(); }, [load]);
+  // Scrolls only the chat box, not the whole page.
+  useEffect(() => { const box = end.current?.parentElement; box?.scrollTo({ top: box.scrollHeight }); }, [data?.chats, asked]);
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [chatHistory]);
-
-  const scrollToBottom = () => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
-  const fetchQuizScores = async () => {
-    if (!user || !courseId) {
-      console.log('Missing user or courseId for quiz scores fetch');
-      return;
-    }
-
-    setIsLoading(true);
+  const send = async () => {
+    const text = message.trim();
+    if (!text || asked) return;
+    setAsked(text);
+    setMessage('');
     try {
-      console.log('Fetching quiz scores for user:', user.id, 'course:', courseId);
-      
-      const { data, error } = await supabase
-        .from('quiz_scores')
-        .select('*')
-        .eq('user_id', user.id)
-        .eq('course_id', courseId)
-        .order('completed_at', { ascending: false });
-
-      if (error) {
-        console.error('Error fetching quiz scores:', error);
-        throw error;
-      }
-
-      console.log('Quiz scores fetched successfully:', data);
-      setQuizScores(data || []);
-    } catch (error) {
-      console.error('Error fetching quiz scores:', error);
-      toast({
-        title: "Error loading quiz data",
-        description: "Unable to load your quiz scores. Please try refreshing.",
-        variant: "destructive",
-      });
+      const chat = await api<Chat>(`courses/${course.id}/tutor`, 'POST', { message: text, lesson_id: lesson.id });
+      setData((d) => d && { ...d, chats: [...d.chats, chat] });
+    } catch (e) {
+      setMessage(text);
+      toast({ title: 'Your tutor didn’t answer', description: messageOf(e), variant: 'destructive' });
     } finally {
-      setIsLoading(false);
+      setAsked('');
     }
   };
 
-  const fetchChatHistory = async () => {
-    if (!user || !courseId) {
-      console.log('Missing user or courseId for chat history fetch');
-      return;
-    }
+  if (failure) return <Card className={card}><CardContent role="alert" className="p-8 text-center space-y-4"><p>{failure}</p><Button onClick={load}>Try again</Button></CardContent></Card>;
+  if (!data) return <Card className={card}><CardContent role="status" className="p-8 text-center">Loading your tutor…</CardContent></Card>;
 
-    try {
-      console.log('Fetching chat history for user:', user.id, 'course:', courseId);
-      
-      const { data, error } = await supabase
-        .from('tutor_chats')
-        .select('*')
-        .eq('user_id', user.id)
-        .eq('course_id', courseId)
-        .order('created_at', { ascending: true })
-        .limit(20);
-
-      if (error) {
-        console.error('Error fetching chat history:', error);
-        throw error;
-      }
-
-      console.log('Chat history fetched successfully:', data);
-      setChatHistory(data || []);
-    } catch (error) {
-      console.error('Error fetching chat history:', error);
-    }
-  };
-
-  const sendMessage = async () => {
-    if (!currentMessage.trim() || !user || !courseId) return;
-
-    setIsChatLoading(true);
-    const messageToSend = currentMessage;
-    setCurrentMessage('');
-
-    try {
-      console.log('Sending message to AI tutor:', messageToSend);
-      
-      const response = await supabase.functions.invoke('ai-tutor-chat', {
-        body: {
-          message: messageToSend,
-          courseId,
-          userId: user.id,
-          quizScores: quizScores.slice(0, 5),
-          context: {
-            courseTitle,
-            courseModules: currentCourse.modules?.length || 0
-          }
-        }
-      });
-
-      console.log('AI tutor response:', response);
-
-      if (response.error) {
-        console.error('AI tutor function error:', response.error);
-        throw response.error;
-      }
-
-      if (!response.data || !response.data.response) {
-        throw new Error('Invalid response from AI tutor');
-      }
-
-      // Save chat to database
-      const { data: chatData, error: chatError } = await supabase
-        .from('tutor_chats')
-        .insert({
-          user_id: user.id,
-          course_id: courseId,
-          message: messageToSend,
-          response: response.data.response
-        })
-        .select()
-        .single();
-
-      if (chatError) {
-        console.error('Error saving chat to database:', chatError);
-      } else {
-        console.log('Chat saved to database:', chatData);
-      }
-
-      // Add to local chat history
-      const newChat = {
-        id: chatData?.id || Date.now().toString(),
-        message: messageToSend,
-        response: response.data.response,
-        created_at: new Date().toISOString()
-      };
-
-      setChatHistory(prev => [...prev, newChat]);
-
-      toast({
-        title: "Message sent!",
-        description: "Your AI tutor has responded.",
-      });
-
-    } catch (error) {
-      console.error('Error sending message:', error);
-      toast({
-        title: "Error",
-        description: "Failed to send message. Please check your internet connection.",
-        variant: "destructive",
-      });
-      setCurrentMessage(messageToSend);
-    } finally {
-      setIsChatLoading(false);
-    }
-  };
-
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendMessage();
-    }
-  };
-
-  // Calculate analytics
-  const averageScore = quizScores.length > 0 
-    ? Math.round(quizScores.reduce((sum, score) => sum + (score.score / score.total_questions * 100), 0) / quizScores.length)
-    : 0;
-
-  const averageConfidence = quizScores.length > 0
-    ? Math.round(quizScores.reduce((sum, score) => sum + (score.confidence_level || 0), 0) / quizScores.length)
-    : 0;
-
-  const allStruggleTopics = quizScores.flatMap(score => score.struggle_topics || []);
-  const topicCounts = allStruggleTopics.reduce((acc, topic) => {
-    acc[topic] = (acc[topic] || 0) + 1;
-    return acc;
-  }, {} as Record<string, number>);
-
-  const topStruggleTopics = Object.entries(topicCounts)
-    .sort(([,a], [,b]) => b - a)
-    .slice(0, 5)
-    .map(([topic]) => topic);
-
-  const recentPerformance = quizScores.slice(0, 5);
-  const improvementTrend = recentPerformance.length >= 2 
-    ? recentPerformance[0].score - recentPerformance[recentPerformance.length - 1].score
-    : 0;
+  const { scores, chats } = data;
+  const sure = scores.flatMap((s) => s.confidence_level ?? []);
+  const count = new Map<string, number>();
+  scores.flatMap((s) => s.struggle_topics).forEach((t) => count.set(t, (count.get(t) ?? 0) + 1));
+  const hard = [...count].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const change = scores.length > 1 ? percent(scores[0]) - percent(scores[1]) : undefined;
+  const advice = scores.filter((s) => s.feedback).slice(0, 5);
+  const none = <Card className={card}><CardContent className="p-8 text-center"><Brain className="h-12 w-12 mx-auto text-gray-400 mb-4" /><h3 className="text-lg font-medium mb-2">Nothing here yet</h3><p className="text-muted-foreground">Take a quiz and tell your coach how it felt. This page fills up from there.</p></CardContent></Card>;
+  const stats: [string, string, number?][] = [
+    ['Average score', scores.length ? `${average(scores.map(percent))}%` : '', scores.length ? average(scores.map(percent)) : 0],
+    ['How sure you feel', sure.length ? `${average(sure)}/10` : 'Not said yet', sure.length ? average(sure) * 10 : 0],
+    ['Quizzes taken', String(scores.length)],
+    ['Compared with last quiz', change === undefined ? 'Take one more' : `${change > 0 ? '+' : ''}${change}%`],
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <Card className="bg-gradient-to-r from-purple-600 to-blue-600 text-white border-0">
-        <CardHeader>
-          <CardTitle className="text-2xl flex items-center space-x-2">
-            <Brain className="h-6 w-6" />
-            <span>AI Learning Tutor</span>
-          </CardTitle>
-          <CardDescription className="text-purple-100">
-            Personalized guidance and progress tracking for {courseTitle}
-          </CardDescription>
-        </CardHeader>
+      <Card className="bg-gradient-to-r from-purple-700 to-blue-700 text-white border-0">
+        <CardHeader><CardTitle className="text-2xl flex items-center gap-2"><Brain className="h-6 w-6" />AI Learning Tutor</CardTitle><CardDescription className="text-white">It knows this course, the lesson you have open and how your quizzes went.</CardDescription></CardHeader>
       </Card>
-
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+      <Tabs defaultValue="chat">
         <TabsList className="grid w-full grid-cols-3">
-          <TabsTrigger value="analytics" className="flex items-center space-x-2">
-            <BarChart3 className="h-4 w-4" />
-            <span>Progress Analytics</span>
-          </TabsTrigger>
-          <TabsTrigger value="recommendations" className="flex items-center space-x-2">
-            <Lightbulb className="h-4 w-4" />
-            <span>Learning Tips</span>
-          </TabsTrigger>
-          <TabsTrigger value="chat" className="flex items-center space-x-2">
-            <MessageCircle className="h-4 w-4" />
-            <span>AI Chat</span>
-          </TabsTrigger>
+          <TabsTrigger value="chat" className="gap-2"><MessageCircle className="h-4 w-4 max-sm:hidden" />AI Chat</TabsTrigger>
+          <TabsTrigger value="analytics" className="gap-2"><BarChart3 className="h-4 w-4 max-sm:hidden" />Your Scores</TabsTrigger>
+          <TabsTrigger value="tips" className="gap-2"><Lightbulb className="h-4 w-4 max-sm:hidden" />Your Advice</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="analytics" className="space-y-6">
-          {/* Refresh Button */}
-          <div className="flex justify-end">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={fetchQuizScores}
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <RefreshCw className="h-4 w-4 animate-spin mr-2" />
-              ) : (
-                <RefreshCw className="h-4 w-4 mr-2" />
-              )}
-              Refresh Data
-            </Button>
-          </div>
-
-          {quizScores.length === 0 ? (
-            <Card>
-              <CardContent className="p-8 text-center">
-                <Brain className="h-12 w-12 mx-auto text-gray-300 mb-4" />
-                <h3 className="text-lg font-medium text-gray-900 mb-2">No Quiz Data Yet</h3>
-                <p className="text-gray-600">
-                  Take your first quiz to see your progress analytics and get personalized recommendations!
-                </p>
-              </CardContent>
-            </Card>
-          ) : (
-            <>
-              {/* Performance Overview */}
-              <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
-                <Card>
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                    <CardTitle className="text-sm font-medium">Average Score</CardTitle>
-                    <Award className="h-4 w-4 text-muted-foreground" />
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-2xl font-bold">{averageScore}%</div>
-                    <Progress value={averageScore} className="mt-2" />
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                    <CardTitle className="text-sm font-medium">Confidence Level</CardTitle>
-                    <TrendingUp className="h-4 w-4 text-muted-foreground" />
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-2xl font-bold">{averageConfidence}/10</div>
-                    <Progress value={averageConfidence * 10} className="mt-2" />
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                    <CardTitle className="text-sm font-medium">Quizzes Taken</CardTitle>
-                    <BookOpen className="h-4 w-4 text-muted-foreground" />
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-2xl font-bold">{quizScores.length}</div>
-                    <p className="text-xs text-muted-foreground mt-1">Total attempts</p>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                    <CardTitle className="text-sm font-medium">Improvement</CardTitle>
-                    {improvementTrend >= 0 ? (
-                      <TrendingUp className="h-4 w-4 text-green-600" />
-                    ) : (
-                      <TrendingUp className="h-4 w-4 text-red-600 transform rotate-180" />
-                    )}
-                  </CardHeader>
-                  <CardContent>
-                    <div className={`text-2xl font-bold ${improvementTrend >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                      {improvementTrend >= 0 ? '+' : ''}{improvementTrend}
-                    </div>
-                    <p className="text-xs text-muted-foreground mt-1">Since last quiz</p>
-                  </CardContent>
-                </Card>
-              </div>
-
-              {/* Recent Quiz Performance */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Recent Quiz Performance</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    {recentPerformance.map((score, index) => (
-                      <div key={score.id} className="flex items-center justify-between p-3 border rounded-lg">
-                        <div>
-                          <div className="font-medium">Quiz {recentPerformance.length - index}</div>
-                          <div className="text-sm text-gray-600">
-                            {new Date(score.completed_at).toLocaleDateString()}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-bold text-lg">{score.score}/{score.total_questions}</div>
-                          <div className="text-sm text-gray-600">
-                            Confidence: {score.confidence_level || 0}/10
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+        <TabsContent value="chat">
+          <Card className={card}>
+            <CardContent className="p-4 sm:p-6 flex flex-col h-[32rem]">
+              <div className="flex-1 overflow-y-auto space-y-4 mb-4 pr-1" aria-live="polite">
+                {!chats.length && !asked && <div className="text-center text-muted-foreground py-12"><MessageCircle className="h-12 w-12 mx-auto mb-2 opacity-50" /><p>Ask anything about “{lesson.lesson_title}” or the course.</p></div>}
+                {chats.map((c) => (
+                  <div key={c.id} className="space-y-2">
+                    <p className="bg-blue-600 text-white p-3 rounded-lg ml-8 sm:ml-24 whitespace-pre-wrap break-words">{c.message}</p>
+                    <div className="bg-gray-100 dark:bg-gray-700 p-3 rounded-lg mr-4 sm:mr-24"><Markdown className="prose-sm">{c.response}</Markdown></div>
                   </div>
+                ))}
+                {asked && <><p className="bg-blue-600 text-white p-3 rounded-lg ml-8 sm:ml-24 whitespace-pre-wrap break-words">{asked}</p><p className="text-muted-foreground animate-pulse">Your tutor is thinking…</p></>}
+                <div ref={end} />
+              </div>
+              <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); send(); }}>
+                <Input value={message} maxLength={2000} aria-label="Your question" onChange={(e) => setMessage(e.target.value)} placeholder="Ask your tutor" />
+                <Button type="submit" aria-label="Send" disabled={!!asked || !message.trim()}><Send className="h-4 w-4" /></Button>
+              </form>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="analytics" className="space-y-6">
+          <div className="flex justify-end"><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4 mr-2" />Refresh</Button></div>
+          {!scores.length ? none : (
+            <>
+              <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">
+                {stats.map(([name, value, bar]) => <Card key={name} className={card}><CardContent className="p-4"><p className="text-sm text-muted-foreground">{name}</p><p className="text-2xl font-bold my-1">{value}</p>{bar !== undefined && <Progress value={bar} className="h-2" aria-label={name} />}</CardContent></Card>)}
+              </div>
+              <Card className={card}>
+                <CardHeader><CardTitle>Recent quizzes</CardTitle></CardHeader>
+                <CardContent className="space-y-3">
+                  {scores.slice(0, 8).map((s) => (
+                    <div key={s.id} className="flex items-center justify-between gap-4 p-3 border dark:border-gray-600 rounded-lg">
+                      <div><p className="font-medium">{s.lesson_title}</p><p className="text-sm text-muted-foreground">{day(s.completed_at)}</p></div>
+                      <div className="text-right shrink-0"><p className="font-bold text-lg">{s.score}/{s.total_questions}</p>{s.confidence_level && <p className="text-sm text-muted-foreground">Felt {s.confidence_level}/10 sure</p>}</div>
+                    </div>
+                  ))}
                 </CardContent>
               </Card>
-
-              {/* Areas to Focus On */}
-              {topStruggleTopics.length > 0 && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center space-x-2">
-                      <Target className="h-5 w-5" />
-                      <span>Areas to Focus On</span>
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="flex flex-wrap gap-2">
-                      {topStruggleTopics.map((topic, index) => (
-                        <Badge key={topic} variant="destructive" className="px-3 py-1">
-                          {topic}
-                        </Badge>
-                      ))}
-                    </div>
-                  </CardContent>
-                </Card>
-              )}
+              {hard.length > 0 && <Card className={card}><CardHeader><CardTitle className="flex items-center gap-2"><Target className="h-5 w-5" />What you find hard</CardTitle></CardHeader><CardContent className="flex flex-wrap gap-2">{hard.map(([t, n]) => <Badge key={t} variant="secondary" className="px-3 py-1">{t}{n > 1 && ` (${n} times)`}</Badge>)}</CardContent></Card>}
             </>
           )}
         </TabsContent>
 
-        <TabsContent value="recommendations" className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Personalized Learning Recommendations</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {averageScore < 70 && (
-                <div className="p-4 border-l-4 border-red-500 bg-red-50">
-                  <div className="flex items-center">
-                    <AlertCircle className="h-5 w-5 text-red-500 mr-2" />
-                    <h3 className="font-medium text-red-800">Focus on Fundamentals</h3>
-                  </div>
-                  <p className="mt-1 text-sm text-red-700">
-                    Your average score suggests reviewing basic concepts. Consider retaking lessons and practicing more.
-                  </p>
-                </div>
-              )}
-
-              {averageScore >= 70 && averageScore < 85 && (
-                <div className="p-4 border-l-4 border-yellow-500 bg-yellow-50">
-                  <div className="flex items-center">
-                    <Clock className="h-5 w-5 text-yellow-500 mr-2" />
-                    <h3 className="font-medium text-yellow-800">Building Strong Foundation</h3>
-                  </div>
-                  <p className="mt-1 text-sm text-yellow-700">
-                    Good progress! Focus on challenging yourself with advanced practice problems.
-                  </p>
-                </div>
-              )}
-
-              {averageScore >= 85 && (
-                <div className="p-4 border-l-4 border-green-500 bg-green-50">
-                  <div className="flex items-center">
-                    <CheckCircle className="h-5 w-5 text-green-500 mr-2" />
-                    <h3 className="font-medium text-green-800">Excellent Progress!</h3>
-                  </div>
-                  <p className="mt-1 text-sm text-green-700">
-                    You're mastering the material. Consider advanced topics or helping others learn.
-                  </p>
-                </div>
-              )}
-
-              {averageConfidence < 6 && (
-                <div className="p-4 border-l-4 border-blue-500 bg-blue-50">
-                  <div className="flex items-center">
-                    <Lightbulb className="h-5 w-5 text-blue-500 mr-2" />
-                    <h3 className="font-medium text-blue-800">Build Confidence</h3>
-                  </div>
-                  <p className="mt-1 text-sm text-blue-700">
-                    Practice explaining concepts out loud and teaching others to build confidence.
-                  </p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="chat" className="space-y-6">
-          <Card className="h-96">
-            <CardHeader>
-              <CardTitle>Chat with Your AI Tutor</CardTitle>
-              <CardDescription>
-                Ask questions about the course, get study tips, or discuss topics you're struggling with
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col h-full">
-              {/* Chat Messages */}
-              <div className="flex-1 overflow-y-auto space-y-4 mb-4">
-                {chatHistory.length === 0 ? (
-                  <div className="text-center text-gray-500 py-8">
-                    <MessageCircle className="h-12 w-12 mx-auto mb-2 text-gray-300" />
-                    <p>Start a conversation with your AI tutor!</p>
-                    <p className="text-sm">Ask about course content, study strategies, or get help with difficult topics.</p>
-                  </div>
-                ) : (
-                  chatHistory.map((chat) => (
-                    <div key={chat.id} className="space-y-2">
-                      <div className="bg-blue-100 p-3 rounded-lg ml-12">
-                        <p className="text-sm">{chat.message}</p>
-                      </div>
-                      <div className="bg-gray-100 p-3 rounded-lg mr-12">
-                        <p className="text-sm">{chat.response}</p>
-                      </div>
-                    </div>
-                  ))
-                )}
-                <div ref={chatEndRef} />
-              </div>
-
-              {/* Message Input */}
-              <div className="flex space-x-2">
-                <Input
-                  value={currentMessage}
-                  onChange={(e) => setCurrentMessage(e.target.value)}
-                  onKeyPress={handleKeyPress}
-                  placeholder="Ask your tutor anything..."
-                  disabled={isChatLoading}
-                />
-                <Button 
-                  onClick={sendMessage} 
-                  disabled={isChatLoading || !currentMessage.trim()}
-                >
-                  {isChatLoading ? (
-                    <Clock className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+        <TabsContent value="tips" className="space-y-6">
+          {!advice.length ? none : advice.map((s) => <Card key={s.id} className={card}><CardHeader><CardTitle className="text-lg">{s.lesson_title}</CardTitle><CardDescription>{day(s.completed_at)}, {s.score} of {s.total_questions} right</CardDescription></CardHeader><CardContent><FeedbackCard feedback={s.feedback!} /></CardContent></Card>)}
         </TabsContent>
       </Tabs>
     </div>

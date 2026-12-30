@@ -1,504 +1,232 @@
-import React, { useState, useEffect } from 'react';
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { 
-  ArrowLeft, 
-  BookOpen, 
-  CheckCircle, 
-  Clock, 
-  ExternalLink, 
-  Play, 
-  Target,
-  Brain,
-  Circle,
-  Award,
-  TrendingUp,
-  Rocket
-} from "lucide-react";
-import QuizModal from "./QuizModal";
-import ModuleCheckpoint from "./ModuleCheckpoint";
-import ProgressCoach from "./ProgressCoach";
-import LearningRoadmap from "./LearningRoadmap";
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Progress } from '@/components/ui/progress';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useToast } from '@/hooks/use-toast';
+import { api, messageOf } from '@/lib/api';
+import { lessonsOf, progressOf, toMarkdown, type Course, type Lesson, type NewCourse } from '@/lib/types';
+import { ArrowLeft, BookOpen, Brain, CheckCircle, Circle, Download, ExternalLink, Link2, Play, Printer, RefreshCw, Rocket, Share2, Target, TrendingUp, Unlink } from 'lucide-react';
+import AITutor from './AITutor';
 import LearningPath from './LearningPath';
-import AITutor from "./AITutor";
+import LearningRoadmap from './LearningRoadmap';
+import Markdown from './Markdown';
+import ModuleCheckpoint from './ModuleCheckpoint';
+import QuizModal, { type Result } from './QuizModal';
+import ThemeToggle from './ThemeToggle';
 
-interface Course {
-  id: string;
-  title: string;
-  audience_level: string;
-  duration: string;
-  created_at: string;
-  modules: Module[];
-  progress: number;
-}
-
-interface Module {
-  id: string;
-  module_title: string;
-  lessons: Lesson[];
-}
-
-interface Lesson {
-  id: string;
-  lesson_title: string;
-  objectives: string[];
-  content: string;
-  quiz: QuizQuestion[];
-  free_resources: Resource[];
-  completed: boolean; // Made required to match ProgressCoach expectations
-}
-
-interface QuizQuestion {
-  question: string;
-  options: string[];
-  answer: string;
-}
-
-interface Resource {
-  title: string;
-  url: string;
-}
-
-interface CourseViewerProps {
+interface Props {
   course: Course;
   allCourses: Course[];
   onBack: () => void;
-  onLessonComplete: (courseId: string, moduleIndex: number, lessonIndex: number) => void;
-  onCourseSelect?: (course: Course) => void;
-  onCreateCourse?: (courseData: {
-    title: string;
-    audience_level: string;
-    duration: string;
-    instructions?: string;
-  }) => Promise<any>;
+  onLessonDone: (id: string, done: boolean) => Promise<boolean>;
+  onLessonChange: (id: string, next: Partial<Lesson>) => void;
+  onCourseChange: (id: string, next: Partial<Course>) => void;
+  onCourseSelect: (id: string) => void;
+  onCreateCourse: (data: NewCourse) => Promise<Course | undefined>;
 }
 
-const CourseViewer: React.FC<CourseViewerProps> = ({ 
-  course, 
-  allCourses, 
-  onBack, 
-  onLessonComplete, 
-  onCourseSelect,
-  onCreateCourse 
-}) => {
-  const [currentModuleIndex, setCurrentModuleIndex] = useState(0);
-  const [currentLessonIndex, setCurrentLessonIndex] = useState(0);
-  const [showQuiz, setShowQuiz] = useState(false);
-  const [showCheckpoint, setShowCheckpoint] = useState(false);
-  const [activeTab, setActiveTab] = useState('content');
-  const [lastQuizScore, setLastQuizScore] = useState(0);
-  const [newlyCreatedCourse, setNewlyCreatedCourse] = useState<Course | null>(null);
-  const [justCompletedLesson, setJustCompletedLesson] = useState<{moduleIndex: number, lessonIndex: number} | null>(null);
+const tabs = [['content', 'Lessons', BookOpen], ['tutor', 'AI Tutor', Brain], ['learning-path', 'Progress', TrendingUp], ['roadmap', 'Roadmap', Rocket]] as const;
 
-  const totalLessons = course.modules.reduce((total, module) => total + module.lessons.length, 0);
-  const completedLessons = course.modules.reduce((total, module, moduleIdx) => {
-    if (moduleIdx < currentModuleIndex) return total + module.lessons.length;
-    if (moduleIdx === currentModuleIndex) return total + currentLessonIndex;
-    return total;
-  }, 0);
+const CourseViewer = ({ course, allCourses, onBack, onLessonDone, onLessonChange, onCourseChange, onCourseSelect, onCreateCourse }: Props) => {
+  const all = lessonsOf(course);
+  // Opens where the learner stopped.
+  const [lessonId, setLessonId] = useState(() => (all.find((l) => !l.completed) ?? all[0]).id);
+  const [tab, setTab] = useState('content');
+  const [failure, setFailure] = useState('');
+  const [quiz, setQuiz] = useState(false);
+  const [result, setResult] = useState<Result>();
+  const writing = useRef(new Set<string>());
+  const top = useRef<HTMLDivElement>(null);
+  const { toast } = useToast();
 
-  const currentModule = course.modules[currentModuleIndex];
-  const currentLesson = currentModule?.lessons[currentLessonIndex];
-  const progressPercentage = (completedLessons / totalLessons) * 100;
+  const index = all.findIndex((l) => l.id === lessonId);
+  const lesson = all[index];
+  const next = all[index + 1];
+  const done = all.filter((l) => l.completed).length;
+  const progress = progressOf(course);
+  const moduleIndex = course.modules.findIndex((m) => m.lessons.includes(lesson));
 
-  const handleLessonSelect = (moduleIndex: number, lessonIndex: number) => {
-    setCurrentModuleIndex(moduleIndex);
-    setCurrentLessonIndex(lessonIndex);
-  };
-
-  const handleMarkComplete = () => {
-    if (currentLesson) {
-      // Set the completion state immediately for visual feedback
-      setJustCompletedLesson({ moduleIndex: currentModuleIndex, lessonIndex: currentLessonIndex });
-      
-      // Call the completion handler
-      onLessonComplete(course.id, currentModuleIndex, currentLessonIndex);
-      
-      // Clear the visual feedback after a short delay
-      setTimeout(() => {
-        setJustCompletedLesson(null);
-      }, 2000);
-      
-      setCurrentLessonIndex(currentLessonIndex + 1);
+  const write = useCallback(async (id: string) => {
+    if (writing.current.has(id)) return;
+    writing.current.add(id);
+    setFailure('');
+    try {
+      onLessonChange(id, await api<Lesson>(`lessons/${id}/write`, 'POST'));
+    } catch (e) {
+      setFailure(messageOf(e));
+    } finally {
+      writing.current.delete(id);
     }
+  }, [onLessonChange]);
+
+  const written = !!lesson.content;
+  useEffect(() => { if (tab === 'content' && !written) write(lessonId); }, [tab, written, lessonId, write]);
+
+  const open = (id: string) => {
+    setLessonId(id);
+    setFailure('');
+    setQuiz(false);
+    setResult(undefined);
+    top.current?.scrollIntoView();
   };
 
-  const handleQuizComplete = async (score: number, percentage: number) => {
-    setShowQuiz(false);
-    setLastQuizScore(score);
-    
-    // Mark lesson as complete
-    await onLessonComplete(course.id, currentModuleIndex, currentLessonIndex);
-    
-    // Show checkpoint after quiz completion with course context including modules
-    setShowCheckpoint(true);
+  const download = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([toMarkdown(course)], { type: 'text/markdown' }));
+    link.download = `${course.title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'course'}.md`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
 
-  const handleCheckpointComplete = () => {
-    setShowCheckpoint(false);
-    
-    // Move to next lesson or module
-    const currentModule = course.modules[currentModuleIndex];
-    if (currentLessonIndex < currentModule.lessons.length - 1) {
-      setCurrentLessonIndex(currentLessonIndex + 1);
-    } else if (currentModuleIndex < course.modules.length - 1) {
-      setCurrentModuleIndex(currentModuleIndex + 1);
-      setCurrentLessonIndex(0);
-    }
+  const print = () => {
+    const box = document.createElement('div');
+    box.className = 'print-only';
+    document.body.append(box);
+    const root = createRoot(box);
+    flushSync(() => root.render(<Markdown>{toMarkdown(course)}</Markdown>));
+    window.addEventListener('afterprint', () => { root.unmount(); box.remove(); }, { once: true });
+    window.print();
   };
 
-  // Enhanced function for creating courses with better context
-  const handleCreateCourse = async (courseData: any) => {
-    if (onCreateCourse) {
-      try {
-        const newCourse = await onCreateCourse(courseData);
-        if (newCourse) {
-          // Set the newly created course to trigger auto-generation of similar lessons
-          setNewlyCreatedCourse(newCourse);
-          // Clear it after a short delay to avoid repeated triggers
-          setTimeout(() => setNewlyCreatedCourse(null), 1000);
-        }
-        return newCourse;
-      } catch (error) {
-        console.error('Error creating course:', error);
-        throw error;
-      }
-    } else {
-      console.log('Create course functionality will be implemented with:', courseData);
-      return Promise.resolve();
+  const share = async (on: boolean) => {
+    try {
+      const { share_id } = await api<{ share_id: string | null }>(`courses/${course.id}/share`, 'POST', { on });
+      onCourseChange(course.id, { share_id });
+      if (!share_id) return void toast({ title: 'The link no longer works', description: 'Only you can see this course now.' });
+      const url = `${location.origin}/shared/${share_id}`;
+      const copied = await navigator.clipboard.writeText(url).then(() => true, () => false);
+      toast({ title: copied ? 'Link copied' : 'Here is your link', description: `Anyone with this link can read the course: ${url}` });
+    } catch (e) {
+      toast({ title: 'Sharing did not change', description: messageOf(e), variant: 'destructive' });
     }
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-green-50">
-      {/* Header */}
-      <div className="bg-white shadow-sm border-b">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            <div className="flex items-center space-x-4">
-              <Button
-                onClick={onBack}
-                variant="ghost"
-                size="sm"
-                className="text-gray-600 hover:text-gray-800 hover:bg-gray-100"
-              >
-                <ArrowLeft className="h-4 w-4 mr-2" />
-                Back to Course
-              </Button>
-              <div>
-                <h1 className="text-xl font-bold text-gray-900">{course.title}</h1>
-                <p className="text-sm text-gray-600">
-                  {course.audience_level} • {course.duration}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center space-x-4">
-              <Badge variant="secondary" className="px-3 py-1">
-                {completedLessons}/{totalLessons} Lessons
-              </Badge>
-              <div className="w-32">
-                <Progress value={progressPercentage} className="h-2" />
-              </div>
-            </div>
+    <div ref={top} className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-green-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900">
+      <header className="bg-white dark:bg-gray-800 shadow-sm border-b dark:border-gray-700">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <Button onClick={onBack} variant="ghost" size="sm"><ArrowLeft className="h-4 w-4 sm:mr-2" /><span className="max-sm:sr-only">My Courses</span></Button>
+          <div className="flex-1 min-w-0">
+            <h1 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 truncate">{course.title}</h1>
+            <p className="text-sm text-gray-600 dark:text-gray-400 first-letter:uppercase">{course.audience_level} • {course.duration}</p>
           </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button variant="outline" size="sm"><Share2 className="h-4 w-4 sm:mr-2" /><span className="max-sm:sr-only">Save or share</span></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={download}><Download className="h-4 w-4 mr-2" />Download as Markdown</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setTimeout(print, 50)}><Printer className="h-4 w-4 mr-2" />Print or save as PDF</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => share(true)}><Link2 className="h-4 w-4 mr-2" />Copy a public link</DropdownMenuItem>
+              {course.share_id && <DropdownMenuItem onSelect={() => share(false)}><Unlink className="h-4 w-4 mr-2" />Stop sharing</DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <ThemeToggle />
         </div>
-      </div>
+      </header>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="grid w-full grid-cols-4 mb-8">
-            <TabsTrigger value="content" className="flex items-center space-x-2">
-              <BookOpen className="h-4 w-4" />
-              <span>Course Content</span>
-            </TabsTrigger>
-            <TabsTrigger value="tutor" className="flex items-center space-x-2">
-              <Brain className="h-4 w-4" />
-              <span>AI Tutor</span>
-            </TabsTrigger>
-            <TabsTrigger value="learning-path" className="flex items-center space-x-2">
-              <TrendingUp className="h-4 w-4" />
-              <span>Progress</span>
-            </TabsTrigger>
-            <TabsTrigger value="roadmap" className="flex items-center space-x-2">
-              <Rocket className="h-4 w-4" />
-              <span>Expansion Roadmap</span>
-            </TabsTrigger>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 h-auto mb-6">
+            {tabs.map(([id, name, Icon]) => <TabsTrigger key={id} value={id} className="gap-2 py-2"><Icon className="h-4 w-4" />{name}</TabsTrigger>)}
           </TabsList>
 
           <TabsContent value="content">
-            <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-              {/* Course Navigation Sidebar */}
-              <div className="lg:col-span-1">
-                <Card className="bg-white shadow-lg border-0 sticky top-8">
-                  <CardHeader className="bg-gradient-to-r from-blue-600 to-green-600 text-white rounded-t-lg">
-                    <CardTitle className="text-lg">Course Progress</CardTitle>
-                    <CardDescription className="text-blue-100">
-                      {completedLessons} of {totalLessons} lessons completed
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="p-4">
-                    <Progress value={course.progress} className="mb-4" />
-                    <div className="text-center text-sm font-medium text-gray-700 mb-6">
-                      {course.progress}% Complete
-                    </div>
-
-                    {/* Module List */}
-                    <div className="space-y-4">
-                      {course.modules.map((module, moduleIndex) => (
-                        <div key={moduleIndex} className="space-y-2">
-                          <h3 className="font-medium text-gray-800 text-sm">
-                            Module {moduleIndex + 1}: {module.module_title}
-                          </h3>
-                          <div className="space-y-1 ml-2">
-                            {module.lessons.map((lesson, lessonIndex) => {
-                              const isJustCompleted = justCompletedLesson?.moduleIndex === moduleIndex && 
-                                                    justCompletedLesson?.lessonIndex === lessonIndex;
-                              
-                              return (
-                                <button
-                                  key={lessonIndex}
-                                  onClick={() => handleLessonSelect(moduleIndex, lessonIndex)}
-                                  className={`w-full text-left p-2 rounded-lg text-sm transition-all duration-300 flex items-center space-x-2 ${
-                                    currentModuleIndex === moduleIndex && currentLessonIndex === lessonIndex
-                                      ? 'bg-blue-100 text-blue-800 border border-blue-200'
-                                      : 'hover:bg-gray-50 text-gray-700'
-                                  } ${isJustCompleted ? 'animate-pulse bg-green-50 border-green-200' : ''}`}
-                                >
-                                  {lesson.completed || isJustCompleted ? (
-                                    <CheckCircle className={`h-4 w-4 flex-shrink-0 transition-all duration-300 ${
-                                      isJustCompleted ? 'text-green-500 scale-110' : 'text-green-500'
-                                    }`} />
-                                  ) : (
-                                    <Circle className="h-4 w-4 text-gray-400 flex-shrink-0" />
-                                  )}
-                                  <span className="truncate">{lesson.lesson_title}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
+            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
+              <Card className="lg:col-span-1 bg-white dark:bg-gray-800 shadow-lg border-0 lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto">
+                <CardHeader className="bg-gradient-to-r from-blue-700 to-green-700 text-white rounded-t-lg">
+                  <CardTitle className="text-lg">Course Progress</CardTitle>
+                  <CardDescription className="text-white">{done} of {all.length} lessons completed</CardDescription>
+                  <Progress value={progress} className="h-2" aria-label="Course progress" />
+                </CardHeader>
+                <CardContent className="p-4">
+                  <details open={window.innerWidth >= 1024}>
+                    <summary className="lg:hidden cursor-pointer font-medium">All lessons</summary>
+                    <nav className="space-y-4 mt-2" aria-label="Lessons">
+                      {course.modules.map((m, i) => (
+                        <div key={m.id}>
+                          <h3 className="font-medium text-sm mb-1">Module {i + 1}: {m.module_title}</h3>
+                          {m.lessons.map((l) => (
+                            <button key={l.id} onClick={() => open(l.id)} aria-current={l.id === lessonId || undefined}
+                              className={`w-full p-2 rounded-lg text-sm text-left flex items-start gap-2 ${l.id === lessonId ? 'bg-blue-100 text-blue-900 dark:bg-blue-900 dark:text-blue-50' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}>
+                              {l.completed ? <CheckCircle aria-label="Done" className="h-4 w-4 mt-0.5 shrink-0 text-green-600 dark:text-green-400" /> : <Circle className="h-4 w-4 mt-0.5 shrink-0 text-gray-400" />}
+                              {l.lesson_title}
+                            </button>
+                          ))}
                         </div>
                       ))}
+                    </nav>
+                  </details>
+                </CardContent>
+              </Card>
+
+              <div className="lg:col-span-3 space-y-6 min-w-0">
+                <Card className="bg-white dark:bg-gray-800 shadow-lg border-0">
+                  <CardHeader>
+                    <CardDescription>Module {moduleIndex + 1} • Lesson {course.modules[moduleIndex].lessons.indexOf(lesson) + 1}</CardDescription>
+                    <div className="flex items-start justify-between gap-4">
+                      <CardTitle className="text-2xl">{lesson.lesson_title}</CardTitle>
+                      {lesson.completed && <Badge className="shrink-0 bg-green-100 text-green-900 hover:bg-green-100"><CheckCircle className="h-3 w-3 mr-1" />Completed</Badge>}
                     </div>
+                  </CardHeader>
+                  <CardContent>
+                    <h3 className="flex items-center gap-2 font-medium mb-2"><Target className="h-5 w-5 text-blue-600 dark:text-blue-400" />What you’ll learn</h3>
+                    <ul className="list-disc pl-6 space-y-1">{lesson.objectives.map((o, i) => <li key={i}>{o}</li>)}</ul>
                   </CardContent>
                 </Card>
-              </div>
 
-              {/* Main Content Area */}
-              <div className="lg:col-span-3">
-                {currentLesson ? (
-                  <div className="space-y-6">
-                    {/* Lesson Header */}
-                    <Card className="bg-white shadow-lg border-0">
-                      <CardHeader>
-                        <div className="flex items-start justify-between">
-                          <div>
-                            <CardTitle className="text-2xl text-gray-800">
-                              {currentLesson.lesson_title}
-                            </CardTitle>
-                            <CardDescription className="text-gray-600 mt-2">
-                              Module {currentModuleIndex + 1} • Lesson {currentLessonIndex + 1}
-                            </CardDescription>
-                          </div>
-                          {(currentLesson.completed || (justCompletedLesson?.moduleIndex === currentModuleIndex && 
-                                                      justCompletedLesson?.lessonIndex === currentLessonIndex)) && (
-                            <Badge className={`bg-green-100 text-green-800 transition-all duration-300 ${
-                              justCompletedLesson?.moduleIndex === currentModuleIndex && 
-                              justCompletedLesson?.lessonIndex === currentLessonIndex ? 'scale-110' : ''
-                            }`}>
-                              <CheckCircle className="h-3 w-3 mr-1" />
-                              Completed
-                            </Badge>
-                          )}
-                        </div>
-                      </CardHeader>
-                    </Card>
-
-                    {/* Learning Objectives */}
-                    <Card className="bg-white shadow-lg border-0">
-                      <CardHeader>
-                        <CardTitle className="flex items-center space-x-2 text-lg">
-                          <Target className="h-5 w-5 text-blue-600" />
-                          <span>Learning Objectives</span>
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent>
-                        <ul className="space-y-2">
-                          {currentLesson.objectives.map((objective, index) => (
-                            <li key={index} className="flex items-start space-x-2">
-                              <div className="bg-blue-100 rounded-full p-1 mt-0.5">
-                                <div className="w-2 h-2 bg-blue-600 rounded-full"></div>
-                              </div>
-                              <span className="text-gray-700">{objective}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </CardContent>
-                    </Card>
-
-                    {/* Lesson Content */}
-                    <Card className="bg-white shadow-lg border-0">
-                      <CardHeader>
-                        <CardTitle className="flex items-center space-x-2 text-lg">
-                          <BookOpen className="h-5 w-5 text-green-600" />
-                          <span>Lesson Content</span>
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent>
-                        <div className="prose max-w-none">
-                          <p className="text-gray-700 leading-relaxed">
-                            {currentLesson.content}
-                          </p>
-                        </div>
-                      </CardContent>
-                    </Card>
-
-                    {/* Free Resources */}
-                    <Card className="bg-white shadow-lg border-0">
-                      <CardHeader>
-                        <CardTitle className="flex items-center space-x-2 text-lg">
-                          <ExternalLink className="h-5 w-5 text-purple-600" />
-                          <span>Additional Resources</span>
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent>
-                        <div className="grid gap-3">
-                          {currentLesson.free_resources.map((resource, index) => (
-                            <a
-                              key={index}
-                              href={resource.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="flex items-center space-x-3 p-3 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors"
-                            >
-                              <div className="bg-purple-100 p-2 rounded-lg">
-                                <ExternalLink className="h-4 w-4 text-purple-600" />
-                              </div>
-                              <div>
-                                <h4 className="font-medium text-gray-800">{resource.title}</h4>
-                                <p className="text-sm text-gray-600">{resource.url}</p>
-                              </div>
-                            </a>
-                          ))}
-                        </div>
-                      </CardContent>
-                    </Card>
-
-                    {/* Action Buttons */}
-                    <div className="flex justify-between items-center">
-                      <Button
-                        onClick={() => setShowQuiz(true)}
-                        className="bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white"
-                      >
-                        <Play className="h-4 w-4 mr-2" />
-                        Take Quiz
-                      </Button>
-                      
-                      {!currentLesson.completed && (
-                        <Button
-                          onClick={handleMarkComplete}
-                          className="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white"
-                        >
-                          <CheckCircle className="h-4 w-4 mr-2" />
-                          Mark as Complete
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  // Course Overview
-                  <Card className="bg-white shadow-lg border-0">
-                    <CardHeader className="text-center py-12">
-                      <div className="bg-gradient-to-r from-blue-600 to-green-600 p-4 rounded-full w-20 h-20 mx-auto mb-4 flex items-center justify-center">
-                        <BookOpen className="h-10 w-10 text-white" />
+                <Card className="bg-white dark:bg-gray-800 shadow-lg border-0">
+                  <CardContent className="p-6">
+                    {lesson.content ? <Markdown>{lesson.content}</Markdown> : failure ? (
+                      <div role="alert" className="text-center py-8 space-y-4">
+                        <p>{failure}</p>
+                        <Button onClick={() => write(lessonId)}><RefreshCw className="h-4 w-4 mr-2" />Try again</Button>
                       </div>
-                      <CardTitle className="text-2xl text-gray-800 mb-2">
-                        Welcome to {course.title}
-                      </CardTitle>
-                      <CardDescription className="text-gray-600 max-w-2xl mx-auto">
-                        Select a lesson from the navigation panel to begin your learning journey. 
-                        This course contains {totalLessons} lessons across {course.modules.length} modules.
-                      </CardDescription>
-                      <div className="mt-8">
-                        <Button
-                          onClick={() => handleLessonSelect(0, 0)}
-                          className="bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700 text-white px-8 py-3"
-                        >
-                          <Play className="h-4 w-4 mr-2" />
-                          Start First Lesson
-                        </Button>
+                    ) : (
+                      <div role="status" className="space-y-3 py-2">
+                        <p className="flex items-center gap-2 font-medium"><Brain className="h-5 w-5 animate-pulse text-blue-600" />Writing this lesson for you. It takes a few seconds, the first time only.</p>
+                        {[90, 100, 75, 95, 60].map((w) => <div key={w} style={{ width: `${w}%` }} className="h-4 rounded bg-gray-200 dark:bg-gray-700 animate-pulse" />)}
                       </div>
-                    </CardHeader>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {lesson.free_resources.length > 0 && (
+                  <Card className="bg-white dark:bg-gray-800 shadow-lg border-0">
+                    <CardHeader><CardTitle className="text-lg">Look these up</CardTitle></CardHeader>
+                    <CardContent className="grid gap-3">
+                      {lesson.free_resources.map((r, i) => (
+                        <a key={i} href={r.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 p-3 border dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700">
+                          <ExternalLink className="h-4 w-4 shrink-0 text-purple-600 dark:text-purple-400" />
+                          <span><b className="font-medium">{r.title}</b><br /><span className="text-sm text-muted-foreground">Search on {r.kind === 'video' ? 'YouTube' : 'Google'}</span></span>
+                        </a>
+                      ))}
+                    </CardContent>
                   </Card>
+                )}
+
+                {lesson.content && (
+                  <div className="flex flex-wrap gap-3">
+                    <Button onClick={() => setQuiz(true)} className="bg-orange-700 hover:bg-orange-800 text-white"><Play className="h-4 w-4 mr-2" />Take Quiz</Button>
+                    <Button variant="outline" onClick={() => onLessonDone(lesson.id, !lesson.completed)}><CheckCircle className="h-4 w-4 mr-2" />{lesson.completed ? 'Mark as not done' : 'Mark as Complete'}</Button>
+                    {next && <Button variant="outline" onClick={() => open(next.id)} className="sm:ml-auto">Next lesson</Button>}
+                  </div>
                 )}
               </div>
             </div>
           </TabsContent>
 
-          <TabsContent value="tutor">
-            <AITutor 
-              courseId={course.id}
-              courseTitle={course.title}
-              currentCourse={course}
-            />
-          </TabsContent>
-
-          <TabsContent value="learning-path">
-            <LearningPath 
-              courses={allCourses}
-              onCourseSelect={onCourseSelect}
-              onCreateCourse={handleCreateCourse}
-              currentCourse={course}
-              newlyCreatedCourse={newlyCreatedCourse}
-            />
-          </TabsContent>
-
-          <TabsContent value="roadmap">
-            <LearningRoadmap 
-              courses={allCourses}
-              onCourseSelect={onCourseSelect}
-              onCreateCourse={handleCreateCourse}
-              currentCourse={course}
-            />
-          </TabsContent>
+          <TabsContent value="tutor"><AITutor course={course} lesson={lesson} /></TabsContent>
+          <TabsContent value="learning-path"><LearningPath courses={allCourses} currentCourse={course} onCourseSelect={onCourseSelect} onCreateCourse={onCreateCourse} /></TabsContent>
+          <TabsContent value="roadmap"><LearningRoadmap course={course} /></TabsContent>
         </Tabs>
       </div>
 
-      {/* Quiz Modal */}
-      {showQuiz && currentLesson && (
-        <QuizModal
-          questions={currentLesson.quiz.map((q, index) => ({
-            id: `${currentModuleIndex}-${currentLessonIndex}-${index}`,
-            question: q.question,
-            options: q.options,
-            correct_answer: q.answer, // Use q.answer as the correct answer
-            question_order: index + 1
-          }))}
-          isOpen={showQuiz}
-          onClose={() => setShowQuiz(false)}
-          onQuizComplete={handleQuizComplete}
-          lessonTitle={currentLesson.lesson_title}
-          courseId={course.id}
-          lessonId={currentLesson.id || `${course.id}-${currentModuleIndex}-${currentLessonIndex}`}
-        />
-      )}
-
-      {/* Module Checkpoint Modal - Pass course modules for better context */}
-      {showCheckpoint && currentLesson && currentModule && (
-        <ModuleCheckpoint
-          isOpen={showCheckpoint}
-          onClose={handleCheckpointComplete}
-          courseId={course.id}
-          moduleId={currentModule.id}
-          moduleName={currentModule.module_title}
-          quizScore={lastQuizScore}
-          totalQuestions={currentLesson.quiz.length}
-          courseTitle={course.title}
-          courseModules={course.modules}
-        />
-      )}
+      {quiz && <QuizModal lesson={lesson} onClose={() => setQuiz(false)} onSaved={() => onLessonChange(lesson.id, { completed: true })} onContinue={(r) => { setQuiz(false); setResult(r); }} />}
+      {result && <ModuleCheckpoint lesson={lesson} result={result} hasNext={!!next} onClose={() => setResult(undefined)} onNext={() => next && open(next.id)} />}
     </div>
   );
 };

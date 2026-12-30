@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -9,123 +9,29 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { BookOpen, Clock, Target, Trash2, Play, Award, FolderOpen, TrendingUp } from "lucide-react";
 import FolderManager from './FolderManager';
 import LearningPath from './LearningPath';
-
-interface Course {
-  id: string;
-  title: string;
-  audience_level: string;
-  duration: string;
-  created_at: string;
-  modules: any[];
-  progress: number;
-  folder_id?: string;
-}
+import { lessonsOf, progressOf, statusOf, type Course, type NewCourse } from '@/lib/types';
 
 interface DashboardProps {
   courses: Course[];
-  onSelectCourse: (course: Course) => void;
-  onDeleteCourse: (courseId: string) => void;
-  onMoveCourse?: (courseId: string, folderId: string | null) => void;
-  onCreateCourse?: (courseData: {
-    title: string;
-    audience_level: string;
-    duration: string;
-    instructions?: string;
-    folder_id?: string;
-  }) => Promise<any>;
+  onSelectCourse: (id: string) => void;
+  onDeleteCourse: (id: string) => void;
+  onMoveCourse: (id: string, folderId: string | null) => void;
+  onCreateCourse: (data: NewCourse) => Promise<Course | undefined>;
+  onCreateClick: () => void;
 }
 
-const Dashboard: React.FC<DashboardProps> = ({ 
-  courses, 
-  onSelectCourse, 
-  onDeleteCourse, 
-  onMoveCourse,
-  onCreateCourse 
-}) => {
+const Dashboard: React.FC<DashboardProps> = ({ courses, onSelectCourse, onDeleteCourse, onMoveCourse, onCreateCourse, onCreateClick }) => {
   const [activeTab, setActiveTab] = useState('overview');
-  const [draggedCourse, setDraggedCourse] = useState<string | null>(null);
-  const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
-
-  // Auto-select the first course when switching to progress tab and no course is selected
-  useEffect(() => {
-    if (activeTab === 'progress' && courses.length > 0 && !selectedCourse) {
-      // Select the course with the highest progress, or the most recent one
-      const courseToSelect = courses.reduce((best, current) => {
-        const currentProgress = calculateCourseProgress(current);
-        const bestProgress = calculateCourseProgress(best);
-        
-        if (currentProgress > bestProgress) return current;
-        if (currentProgress === bestProgress) {
-          return new Date(current.created_at) > new Date(best.created_at) ? current : best;
-        }
-        return best;
-      });
-      
-      setSelectedCourse(courseToSelect);
-    }
-  }, [activeTab, courses, selectedCourse]);
-
-  const getProgressStatus = (progress: number) => {
-    if (progress === 0) return { status: 'Not Started', color: 'bg-gray-500' };
-    if (progress < 100) return { status: 'In Progress', color: 'bg-blue-500' };
-    return { status: 'Completed', color: 'bg-green-500' };
-  };
+  const [progressId, setProgressId] = useState('');
+  // The one chosen, or else the one furthest along.
+  const progressCourse = courses.find((c) => c.id === progressId) ?? [...courses].sort((a, b) => progressOf(b) - progressOf(a))[0];
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('en-US', {
+    return new Date(dateString).toLocaleDateString(undefined, {
       year: 'numeric',
       month: 'short',
       day: 'numeric'
     });
-  };
-
-  const handleDragStart = (e: React.DragEvent, courseId: string) => {
-    setDraggedCourse(courseId);
-    e.dataTransfer.effectAllowed = 'move';
-  };
-
-  const handleDragEnd = () => {
-    setDraggedCourse(null);
-  };
-
-  const handleCreateAndRedirect = async (courseData: {
-    title: string;
-    audience_level: string;
-    duration: string;
-    instructions?: string;
-    folder_id?: string;
-  }) => {
-    if (onCreateCourse) {
-      const newCourse = await onCreateCourse(courseData);
-      if (newCourse) {
-        // Switch to overview tab and select the course
-        setActiveTab('overview');
-        setTimeout(() => onSelectCourse(newCourse), 100);
-      }
-      return newCourse;
-    }
-  };
-
-  const handleCourseSelect = (course: Course) => {
-    setSelectedCourse(course);
-    onSelectCourse(course);
-  };
-
-  // Calculate actual progress based on completed lessons
-  const calculateCourseProgress = (course: Course) => {
-    if (!course.modules || course.modules.length === 0) return 0;
-    
-    let totalLessons = 0;
-    let completedLessons = 0;
-    
-    course.modules.forEach(module => {
-      if (module.lessons && module.lessons.length > 0) {
-        totalLessons += module.lessons.length;
-        completedLessons += module.lessons.filter((lesson: any) => lesson.completed).length;
-      }
-    });
-    
-    return totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
   };
 
   return (
@@ -154,7 +60,7 @@ const Dashboard: React.FC<DashboardProps> = ({
               </div>
               <h3 className="text-xl font-medium text-gray-800 dark:text-gray-200 mb-2">No Courses Yet</h3>
               <p className="text-gray-600 dark:text-gray-400 mb-6">Create your first AI-generated course to get started with your learning journey.</p>
-              <p className="text-sm text-gray-500 dark:text-gray-500">Use the "Organize" tab to generate your first course.</p>
+              <Button onClick={onCreateClick}>Create a course</Button>
             </div>
           ) : (
             <div className="space-y-6">
@@ -177,7 +83,7 @@ const Dashboard: React.FC<DashboardProps> = ({
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-green-100 text-sm">Completed</p>
-                        <p className="text-2xl font-bold">{courses.filter(c => calculateCourseProgress(c) === 100).length}</p>
+                        <p className="text-2xl font-bold">{courses.filter(c => progressOf(c) === 100).length}</p>
                       </div>
                       <Award className="h-8 w-8 text-green-200" />
                     </div>
@@ -190,7 +96,7 @@ const Dashboard: React.FC<DashboardProps> = ({
                       <div>
                         <p className="text-orange-100 text-sm">In Progress</p>
                         <p className="text-2xl font-bold">{courses.filter(c => {
-                          const progress = calculateCourseProgress(c);
+                          const progress = progressOf(c);
                           return progress > 0 && progress < 100;
                         }).length}</p>
                       </div>
@@ -205,7 +111,7 @@ const Dashboard: React.FC<DashboardProps> = ({
                       <div>
                         <p className="text-purple-100 text-sm">Avg Progress</p>
                         <p className="text-2xl font-bold">
-                          {courses.length > 0 ? Math.round(courses.reduce((sum, c) => sum + calculateCourseProgress(c), 0) / courses.length) : 0}%
+                          {courses.length > 0 ? Math.round(courses.reduce((sum, c) => sum + progressOf(c), 0) / courses.length) : 0}%
                         </p>
                       </div>
                       <Clock className="h-8 w-8 text-purple-200" />
@@ -217,19 +123,14 @@ const Dashboard: React.FC<DashboardProps> = ({
               {/* Courses Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {courses.map((course) => {
-                  const actualProgress = calculateCourseProgress(course);
-                  const progressInfo = getProgressStatus(actualProgress);
-                  const totalLessons = course.modules.reduce((total, module) => total + (module.lessons?.length || 0), 0);
+                  const actualProgress = progressOf(course);
+                  const progressInfo = statusOf(actualProgress);
+                  const totalLessons = lessonsOf(course).length;
                   
                   return (
                     <Card 
                       key={course.id} 
-                      className={`bg-white dark:bg-gray-800 shadow-lg border-0 dark:border dark:border-gray-700 hover:shadow-xl transition-all cursor-move hover:scale-105 animate-scale-in ${
-                        draggedCourse === course.id ? 'opacity-50' : ''
-                      }`}
-                      draggable
-                      onDragStart={(e) => handleDragStart(e, course.id)}
-                      onDragEnd={handleDragEnd}
+                      className={`bg-white dark:bg-gray-800 shadow-lg border-0 dark:border dark:border-gray-700 hover:shadow-xl transition-all hover:scale-105 animate-scale-in `}
                     >
                       <CardHeader className="pb-3">
                         <div className="flex items-start justify-between">
@@ -246,7 +147,8 @@ const Dashboard: React.FC<DashboardProps> = ({
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 ml-2 transition-colors"
+                                aria-label={`Delete ${course.title}`}
+                                className="text-gray-500 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 ml-2 transition-colors"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>
@@ -305,7 +207,7 @@ const Dashboard: React.FC<DashboardProps> = ({
 
                         {/* Action Button */}
                         <Button 
-                          onClick={() => handleCourseSelect(course)}
+                          onClick={() => onSelectCourse(course.id)}
                           className="w-full bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700 text-white transition-all hover:scale-105"
                         >
                           <Play className="h-4 w-4 mr-2" />
@@ -321,23 +223,18 @@ const Dashboard: React.FC<DashboardProps> = ({
         </TabsContent>
 
         <TabsContent value="progress" className="animate-scale-in">
-          <LearningPath 
-            courses={courses}
-            onCourseSelect={handleCourseSelect}
-            onCreateCourse={handleCreateAndRedirect}
-            currentCourse={selectedCourse}
-          />
+          {courses.length > 1 && (
+            <label className="flex flex-wrap items-center gap-3 mb-6 dark:text-gray-200">Course
+              <select value={progressCourse.id} onChange={(e) => setProgressId(e.target.value)} className="flex-1 min-w-0 max-w-md h-10 px-3 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800">
+                {courses.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+              </select>
+            </label>
+          )}
+          <LearningPath courses={courses} currentCourse={progressCourse} onCourseSelect={onSelectCourse} onCreateCourse={onCreateCourse} />
         </TabsContent>
 
         <TabsContent value="folders" className="animate-scale-in">
-          <FolderManager 
-            courses={courses} 
-            onMoveCourse={onMoveCourse || (() => {})}
-            onCreateCourse={handleCreateAndRedirect}
-            draggedCourse={draggedCourse}
-            onDragEnd={handleDragEnd}
-            onSelectCourse={handleCourseSelect}
-          />
+          <FolderManager courses={courses} onMoveCourse={onMoveCourse} onCreateCourse={onCreateCourse} onSelectCourse={onSelectCourse} />
         </TabsContent>
       </Tabs>
     </div>

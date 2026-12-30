@@ -8,9 +8,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Brain, Mail, Lock, User } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
+import { messageOf } from "@/lib/api";
 
 const AuthPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
+  const [problem, setProblem] = useState('');
   const { signIn, signUp } = useAuth();
   const { toast } = useToast();
 
@@ -25,66 +27,23 @@ const AuthPage: React.FC = () => {
     fullName: '',
   });
 
-  const handleSignIn = async (e: React.FormEvent) => {
+  const submit = (run: () => Promise<void>, title: string) => async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!signInData.email || !signInData.password) {
-      toast({
-        title: "Missing Information",
-        description: "Please fill in all fields",
-        variant: "destructive",
-      });
-      return;
-    }
-
     setIsLoading(true);
-    const { error } = await signIn(signInData.email, signInData.password);
-    
-    if (error) {
-      toast({
-        title: "Sign In Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    } else {
-      toast({
-        title: "Welcome back!",
-        description: "You have successfully signed in.",
-      });
+    setProblem('');
+    try {
+      await run();
+      toast({ title });
+    } catch (err) {
+      setProblem(messageOf(err));
+      setIsLoading(false);
     }
-    setIsLoading(false);
   };
-
-  const handleSignUp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!signUpData.email || !signUpData.password || !signUpData.fullName) {
-      toast({
-        title: "Missing Information",
-        description: "Please fill in all fields",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    setIsLoading(true);
-    const { error } = await signUp(signUpData.email, signUpData.password, signUpData.fullName);
-    
-    if (error) {
-      toast({
-        title: "Sign Up Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    } else {
-      toast({
-        title: "Account Created!",
-        description: "Please check your email to verify your account.",
-      });
-    }
-    setIsLoading(false);
-  };
+  const handleSignIn = submit(() => signIn(signInData.email, signInData.password), 'Welcome back!');
+  const handleSignUp = submit(() => signUp(signUpData.email, signUpData.password, signUpData.fullName), 'Your account is ready');
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-green-50 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-green-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900 flex items-center justify-center p-4">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div className="bg-gradient-to-r from-blue-600 to-green-600 p-3 rounded-xl inline-block mb-4">
@@ -93,18 +52,18 @@ const AuthPage: React.FC = () => {
           <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-600 to-green-600 bg-clip-text text-transparent">
             CourseFlow
           </h1>
-          <p className="text-gray-600 mt-2">AI-Powered Learning Platform</p>
+          <p className="text-gray-600 dark:text-gray-300 mt-2">AI-Powered Learning Platform</p>
         </div>
 
-        <Card className="bg-white shadow-xl border-0">
+        <Card className="bg-white dark:bg-gray-800 shadow-xl border-0">
           <CardHeader>
-            <CardTitle className="text-center text-gray-800">Welcome</CardTitle>
+            <CardTitle className="text-center text-gray-800 dark:text-gray-100">Welcome</CardTitle>
             <CardDescription className="text-center">
               Sign in to your account or create a new one
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Tabs defaultValue="signin" className="w-full">
+            <Tabs defaultValue="signin" className="w-full" onValueChange={() => setProblem('')}>
               <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="signin">Sign In</TabsTrigger>
                 <TabsTrigger value="signup">Sign Up</TabsTrigger>
@@ -118,6 +77,7 @@ const AuthPage: React.FC = () => {
                       <Mail className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
                       <Input
                         id="signin-email"
+                        autoComplete="email"
                         type="email"
                         placeholder="Enter your email"
                         value={signInData.email}
@@ -134,6 +94,7 @@ const AuthPage: React.FC = () => {
                       <Lock className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
                       <Input
                         id="signin-password"
+                        autoComplete="current-password"
                         type="password"
                         placeholder="Enter your password"
                         value={signInData.password}
@@ -144,6 +105,7 @@ const AuthPage: React.FC = () => {
                     </div>
                   </div>
                   
+                  {problem && <p role="alert" className="p-3 text-sm rounded-lg bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-100">{problem}</p>}
                   <Button 
                     type="submit" 
                     className="w-full bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700"
@@ -162,6 +124,8 @@ const AuthPage: React.FC = () => {
                       <User className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
                       <Input
                         id="signup-name"
+                        autoComplete="name"
+                        maxLength={100}
                         type="text"
                         placeholder="Enter your full name"
                         value={signUpData.fullName}
@@ -178,6 +142,7 @@ const AuthPage: React.FC = () => {
                       <Mail className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
                       <Input
                         id="signup-email"
+                        autoComplete="email"
                         type="email"
                         placeholder="Enter your email"
                         value={signUpData.email}
@@ -194,8 +159,10 @@ const AuthPage: React.FC = () => {
                       <Lock className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
                       <Input
                         id="signup-password"
+                        autoComplete="new-password"
+                        minLength={8}
                         type="password"
-                        placeholder="Create a password"
+                        placeholder="At least 8 characters"
                         value={signUpData.password}
                         onChange={(e) => setSignUpData(prev => ({ ...prev, password: e.target.value }))}
                         className="pl-10"
@@ -204,6 +171,7 @@ const AuthPage: React.FC = () => {
                     </div>
                   </div>
                   
+                  {problem && <p role="alert" className="p-3 text-sm rounded-lg bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-100">{problem}</p>}
                   <Button 
                     type="submit" 
                     className="w-full bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700"

@@ -1,336 +1,99 @@
+import { useState } from 'react';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Slider } from '@/components/ui/slider';
+import { Textarea } from '@/components/ui/textarea';
+import { useToast } from '@/hooks/use-toast';
+import { api, messageOf } from '@/lib/api';
+import type { Feedback, Lesson } from '@/lib/types';
+import { Brain } from 'lucide-react';
+import FeedbackCard from './FeedbackCard';
+import type { Result } from './QuizModal';
 
-import React, { useState } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Textarea } from "@/components/ui/textarea";
-import { Label } from "@/components/ui/label";
-import { Slider } from "@/components/ui/slider";
-import { Checkbox } from "@/components/ui/checkbox";
-import { 
-  Brain, 
-  MessageSquare, 
-  Target, 
-  TrendingUp,
-  CheckCircle,
-  AlertTriangle 
-} from "lucide-react";
-import { useProgressTracking } from '@/hooks/useProgressTracking';
+interface Props { lesson: Lesson; result: Result; hasNext: boolean; onClose: () => void; onNext: () => void }
 
-interface Module {
-  id: string;
-  module_title: string;
-  lessons: any[];
-}
-
-interface ModuleCheckpointProps {
-  isOpen: boolean;
-  onClose: () => void;
-  courseId: string;
-  moduleId: string;
-  moduleName: string;
-  quizScore: number;
-  totalQuestions: number;
-  courseTitle: string;
-  courseModules: Module[];
-}
-
-const ModuleCheckpoint: React.FC<ModuleCheckpointProps> = ({
-  isOpen,
-  onClose,
-  courseId,
-  moduleId,
-  moduleName,
-  quizScore,
-  totalQuestions,
-  courseTitle,
-  courseModules
-}) => {
-  const [confidenceLevel, setConfidenceLevel] = useState([7]);
-  const [reflectionNotes, setReflectionNotes] = useState('');
-  const [selectedStruggleTopics, setSelectedStruggleTopics] = useState<string[]>([]);
-  const [selectedUnderstandingTopics, setSelectedUnderstandingTopics] = useState<string[]>([]);
-  const [customStruggleTopic, setCustomStruggleTopic] = useState('');
-  const [customUnderstandingTopic, setCustomUnderstandingTopic] = useState('');
-
-  const { saveModuleProgress, isLoading } = useProgressTracking();
-
-  // Common programming/learning topics
-  const commonTopics = [
-    'Basic concepts',
-    'Syntax and structure',
-    'Problem solving',
-    'Logic flow',
-    'Implementation',
-    'Debugging',
-    'Best practices',
-    'Real-world application',
-    'Advanced features',
-    'Integration concepts'
-  ];
-
-  const handleTopicToggle = (topic: string, type: 'struggle' | 'understanding') => {
-    if (type === 'struggle') {
-      setSelectedStruggleTopics(prev =>
-        prev.includes(topic)
-          ? prev.filter(t => t !== topic)
-          : [...prev, topic]
-      );
-    } else {
-      setSelectedUnderstandingTopics(prev =>
-        prev.includes(topic)
-          ? prev.filter(t => t !== topic)
-          : [...prev, topic]
-      );
-    }
+/** One list of topics to tick, with room to add your own. */
+const Topics = ({ title, options, picked, onChange }: { title: string; options: string[]; picked: string[]; onChange: (t: string[]) => void }) => {
+  const [own, setOwn] = useState('');
+  const all = [...new Set([...options, ...picked])];
+  const add = () => {
+    const t = own.trim();
+    if (t && !picked.includes(t)) onChange([...picked, t]);
+    setOwn('');
   };
+  return (
+    <fieldset className="space-y-2">
+      <legend className="font-medium mb-2">{title}</legend>
+      <div className="flex flex-wrap gap-2">
+        {all.map((t) => (
+          <button type="button" key={t} aria-pressed={picked.includes(t)} onClick={() => onChange(picked.includes(t) ? picked.filter((x) => x !== t) : [...picked, t])}
+            className={`px-3 py-2 text-sm text-left border rounded-lg transition-colors ${picked.includes(t) ? 'border-blue-600 bg-blue-600 text-white' : 'border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'}`}>{t}</button>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <Input value={own} maxLength={80} aria-label={`${title} Add your own`} placeholder="Add your own" onChange={(e) => setOwn(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} />
+        <Button type="button" variant="outline" onClick={add}>Add</Button>
+      </div>
+    </fieldset>
+  );
+};
 
-  const addCustomTopic = (type: 'struggle' | 'understanding') => {
-    const customTopic = type === 'struggle' ? customStruggleTopic : customUnderstandingTopic;
-    if (customTopic.trim()) {
-      if (type === 'struggle') {
-        setSelectedStruggleTopics(prev => [...prev, customTopic.trim()]);
-        setCustomStruggleTopic('');
-      } else {
-        setSelectedUnderstandingTopics(prev => [...prev, customTopic.trim()]);
-        setCustomUnderstandingTopic('');
-      }
-    }
-  };
+const ModuleCheckpoint = ({ lesson, result, hasNext, onClose, onNext }: Props) => {
+  const [confidence, setConfidence] = useState([6]);
+  const [struggled, setStruggled] = useState<string[]>([]);
+  const [understood, setUnderstood] = useState<string[]>([]);
+  const [notes, setNotes] = useState('');
+  const [feedback, setFeedback] = useState<Feedback>();
+  const [busy, setBusy] = useState(false);
+  const { toast } = useToast();
+  const options = lesson.objectives.map((o) => o.slice(0, 80));
 
-  const handleSubmit = async () => {
+  const send = async () => {
+    setBusy(true);
     try {
-      await saveModuleProgress({
-        course_id: courseId,
-        module_id: moduleId,
-        quiz_score: quizScore,
-        confidence_level: confidenceLevel[0],
-        struggle_topics: selectedStruggleTopics,
-        understanding_topics: selectedUnderstandingTopics,
-        reflection_notes: reflectionNotes,
-      }, courseTitle, courseModules);
-      
-      onClose();
-    } catch (error) {
-      console.error('Failed to save checkpoint:', error);
+      setFeedback(await api<Feedback>(`scores/${result.id}/feedback`, 'POST', { confidence: confidence[0], struggled, understood, notes }));
+    } catch (e) {
+      toast({ title: 'No feedback yet', description: `${messageOf(e)} Your answers are kept, so you can also go on.`, variant: 'destructive' });
+    } finally {
+      setBusy(false);
     }
   };
-
-  const scorePercentage = Math.round((quizScore / totalQuestions) * 100);
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-2xl bg-white max-h-[90vh] overflow-y-auto">
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="text-xl font-bold text-gray-800 flex items-center space-x-2">
-            <Brain className="h-6 w-6 text-blue-600" />
-            <span>Module Checkpoint: {moduleName}</span>
-          </DialogTitle>
+          <DialogTitle className="flex items-center gap-2 pr-6 text-left"><Brain className="h-5 w-5 shrink-0 text-blue-600" />{feedback ? 'Your AI coach says' : 'How did that feel?'}</DialogTitle>
+          <DialogDescription className="text-left">{feedback ? `About ${lesson.lesson_title}` : 'Your answers change how the next lessons are written.'}</DialogDescription>
         </DialogHeader>
-
-        <div className="space-y-6">
-          {/* Quiz Results Summary */}
-          <Card className="border-2 border-blue-200">
-            <CardHeader>
-              <CardTitle className="flex items-center space-x-2 text-lg">
-                <Target className="h-5 w-5 text-green-600" />
-                <span>Quiz Results</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center justify-between">
-                <div className="text-center">
-                  <div className={`text-3xl font-bold ${scorePercentage >= 70 ? 'text-green-600' : scorePercentage >= 50 ? 'text-yellow-600' : 'text-red-600'}`}>
-                    {quizScore}/{totalQuestions}
-                  </div>
-                  <p className="text-sm text-gray-600">Correct Answers</p>
-                </div>
-                <div className="text-center">
-                  <div className={`text-3xl font-bold ${scorePercentage >= 70 ? 'text-green-600' : scorePercentage >= 50 ? 'text-yellow-600' : 'text-red-600'}`}>
-                    {scorePercentage}%
-                  </div>
-                  <p className="text-sm text-gray-600">Score</p>
-                </div>
-                <div className="text-center">
-                  {scorePercentage >= 70 ? (
-                    <CheckCircle className="h-12 w-12 text-green-600 mx-auto" />
-                  ) : (
-                    <AlertTriangle className="h-12 w-12 text-yellow-600 mx-auto" />
-                  )}
-                  <p className="text-sm text-gray-600 mt-1">
-                    {scorePercentage >= 70 ? 'Great Job!' : 'Needs Review'}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Confidence Level */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center space-x-2 text-lg">
-                <TrendingUp className="h-5 w-5 text-blue-600" />
-                <span>How confident do you feel about this module?</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="px-2">
-                <Slider
-                  value={confidenceLevel}
-                  onValueChange={setConfidenceLevel}
-                  max={10}
-                  min={1}
-                  step={1}
-                  className="w-full"
-                />
-              </div>
-              <div className="flex justify-between text-sm text-gray-600">
-                <span>Not confident (1)</span>
-                <span className="font-medium text-blue-600">
-                  Confidence: {confidenceLevel[0]}/10
-                </span>
-                <span>Very confident (10)</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Topics You Struggled With */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center space-x-2 text-lg">
-                <AlertTriangle className="h-5 w-5 text-red-600" />
-                <span>What topics did you struggle with?</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-2 gap-2">
-                {commonTopics.map((topic) => (
-                  <label key={topic} className="flex items-center space-x-2 cursor-pointer">
-                    <Checkbox
-                      checked={selectedStruggleTopics.includes(topic)}
-                      onCheckedChange={() => handleTopicToggle(topic, 'struggle')}
-                    />
-                    <span className="text-sm">{topic}</span>
-                  </label>
-                ))}
-              </div>
-              
-              <div className="flex space-x-2">
-                <input
-                  type="text"
-                  placeholder="Add custom topic..."
-                  value={customStruggleTopic}
-                  onChange={(e) => setCustomStruggleTopic(e.target.value)}
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm"
-                  onKeyPress={(e) => e.key === 'Enter' && addCustomTopic('struggle')}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => addCustomTopic('struggle')}
-                >
-                  Add
-                </Button>
-              </div>
-
-              {selectedStruggleTopics.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {selectedStruggleTopics.map((topic, index) => (
-                    <Badge key={index} variant="destructive" className="text-xs">
-                      {topic}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Topics You Understood Well */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center space-x-2 text-lg">
-                <CheckCircle className="h-5 w-5 text-green-600" />
-                <span>What topics did you understand well?</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-2 gap-2">
-                {commonTopics.map((topic) => (
-                  <label key={topic} className="flex items-center space-x-2 cursor-pointer">
-                    <Checkbox
-                      checked={selectedUnderstandingTopics.includes(topic)}
-                      onCheckedChange={() => handleTopicToggle(topic, 'understanding')}
-                    />
-                    <span className="text-sm">{topic}</span>
-                  </label>
-                ))}
-              </div>
-              
-              <div className="flex space-x-2">
-                <input
-                  type="text"
-                  placeholder="Add custom topic..."
-                  value={customUnderstandingTopic}
-                  onChange={(e) => setCustomUnderstandingTopic(e.target.value)}
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm"
-                  onKeyPress={(e) => e.key === 'Enter' && addCustomTopic('understanding')}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => addCustomTopic('understanding')}
-                >
-                  Add
-                </Button>
-              </div>
-
-              {selectedUnderstandingTopics.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {selectedUnderstandingTopics.map((topic, index) => (
-                    <Badge key={index} variant="default" className="text-xs bg-green-100 text-green-800">
-                      {topic}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Reflection Notes */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center space-x-2 text-lg">
-                <MessageSquare className="h-5 w-5 text-purple-600" />
-                <span>Additional Reflection (Optional)</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Textarea
-                placeholder="Share any additional thoughts about this module, questions you have, or areas where you'd like more practice..."
-                value={reflectionNotes}
-                onChange={(e) => setReflectionNotes(e.target.value)}
-                className="min-h-[100px]"
-              />
-            </CardContent>
-          </Card>
-
-          {/* Submit Button */}
-          <div className="flex justify-end space-x-3">
-            <Button variant="outline" onClick={onClose}>
-              Skip Checkpoint
-            </Button>
-            <Button 
-              onClick={handleSubmit}
-              disabled={isLoading}
-              className="bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700 text-white"
-            >
-              {isLoading ? 'Saving...' : 'Save & Get AI Feedback'}
-            </Button>
+        {feedback ? (
+          <div className="space-y-6">
+            <FeedbackCard feedback={feedback} />
+            <div className="flex flex-wrap justify-end gap-3">
+              <Button variant="outline" onClick={onClose}>Back to this lesson</Button>
+              {hasNext && <Button onClick={onNext}>Next lesson</Button>}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="space-y-3">
+              <Label id="sure">How sure do you feel? <b>{confidence[0]}/10</b></Label>
+              <Slider aria-labelledby="sure" value={confidence} onValueChange={setConfidence} min={1} max={10} step={1} />
+            </div>
+            <Topics title="What was hard?" options={options} picked={struggled} onChange={setStruggled} />
+            <Topics title="What did you understand well?" options={options} picked={understood} onChange={setUnderstood} />
+            <div className="space-y-2">
+              <Label htmlFor="notes">Anything else? (optional)</Label>
+              <Textarea id="notes" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="A question, or something you want more practice with" />
+            </div>
+            <div className="flex flex-wrap justify-end gap-3">
+              <Button variant="outline" onClick={hasNext ? onNext : onClose}>Skip</Button>
+              <Button onClick={send} disabled={busy}>{busy ? 'Reading your answers…' : 'Save and get AI feedback'}</Button>
+            </div>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );

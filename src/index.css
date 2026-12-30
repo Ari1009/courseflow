@@ -101,3 +101,13 @@
     @apply bg-background text-foreground;
   }
 }
+.print-only { display: none; }
+@media print {
+  body { background: #fff; }
+  body > *:not(.print-only) { display: none !important; }
+  .print-only { display: block; }
+  .print-only .prose { color: #111; }
+  .print-only :is(h1, h2, h3, h4, strong, code, a, li) { color: #111 !important; }
+  .print-only pre { white-space: pre-wrap; border: 1px solid #ccc; background: #fff !important; }
+  .print-only :is(h2, h3) { break-after: avoid; }
+}
