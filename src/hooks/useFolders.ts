@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import { api, messageOf } from '@/lib/api';
 import type { Folder } from '@/lib/types';
@@ -6,9 +6,9 @@ import type { Folder } from '@/lib/types';
 export const useFolders = () => {
   const [folders, setFolders] = useState<Folder[]>([]);
   const { toast } = useToast();
-  const oops = (title: string) => (e: unknown) => { toast({ title, description: messageOf(e), variant: 'destructive' }); };
+  const oops = useCallback((title: string) => (e: unknown) => { toast({ title, description: messageOf(e), variant: 'destructive' }); }, [toast]);
 
-  useEffect(() => { api<Folder[]>('folders').then(setFolders).catch(oops('Could not load your folders')); }, []);
+  useEffect(() => { api<Folder[]>('folders').then(setFolders).catch(oops('Could not load your folders')); }, [oops]);
 
   return {
     folders,
